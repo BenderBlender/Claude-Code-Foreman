@@ -8,9 +8,14 @@
                                                                   2.5: materials, attempts, engines — knowledge at the moment of action
                                                                   (act.py, one PreToolUse hook «tool») — on; act_recall, heartbeat —
                                                                   switches, off (the council of 11.11) until the owner names them;
+                                                                  2.7: egm — the Elephant-Goldfish Model (EGM, «рыбослоник») is
+                                                                  installed WITH Foreman (the owner, 21.11: «Ставить всегда»): found
+                                                                  → bridged; missing → `claude plugin marketplace add` + `plugin install`
+                                                                  (source --egm-source, default google/elephant-goldfish-model);
                                                                   a --modules list names EVERY module wanted (the rest are off)
   python install.py [PROJECT_DIR] --uninstall [--purge] [--yes]   remove the hooks, the agent and the CLAUDE.md section;
-                                                                  --purge also moves .foreman/ aside (.foreman_removed_<time>), never deletes
+                                                                  --purge also moves .foreman/ aside (.foreman_removed_<time>), never deletes;
+                                                                  the EGM plugin stays (it is Claude Code's, not the project's)
 Windows: double-click install.bat (or drag the project folder onto it). macOS / Linux: ./install.sh
 What it does (nothing outside PROJECT_DIR is touched):
   PROJECT/.foreman/            foreman.py (the engine), config.json, promises.jsonl, inbox.jsonl — your data, kept on update
@@ -20,11 +25,16 @@ What it does (nothing outside PROJECT_DIR is touched):
   PROJECT/.claude/settings.local.json          three hooks (UserPromptSubmit «inbox», Stop «stop», SessionStart «session») —
                                                the LOCAL settings file (personal, not committed); the old file is backed up first
   PROJECT/CLAUDE.md                            a section between <!-- foreman:start --> and <!-- foreman:end --> (the rules)
+  module egm (2.7) — the ONE thing outside PROJECT_DIR: the EGM plugin goes into Claude Code's own plugin store (scope «user», as
+  EGM's authors install it); inside the project it adds read rules for the plugin's agents/docs/resources/skills to
+  settings.local.json and one rule to the CLAUDE.md section
 Standard library only, Python 3.8+."""
 import datetime as dt
+import glob
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -58,6 +68,23 @@ TXT = {
                         '— `material skip M-… --why "…"`. Третий вариант того же скрипта — остановиться: 2–3 разных подхода в OPTIONS.md, '
                         'выбрать один. Отказ Прораба всегда один и с выходом: прочитать причину, а не повторять вслепую. «Советник (повод N)» — '
                         'повод позвать сильного советника (если владелец включил): решение за тобой, бриф ≤ 700 слов, потолок вызовов в день.'),
+           'egm_rule': ('{n}. **Рыбослоник (EGM) — дизайн до кода** (модуль egm). Дорогое решение (архитектура, формат данных, публичный API, '
+                        'выбор стека) → у пункта проба на дизайн-документ и на отчёт ревью; код — после ревью. Мелочи — без EGM (ревью дорогое). '
+                        'Команды `/egm:egm-brainstorm`, `/egm:egm-draft`, `/egm:egm-review`, `/egm:egm-drift-report`, `/egm:egm-lite` запускает '
+                        'владелец: Skill-инструмент их не вызывает; попросил без команды — прочитать `SKILL.md` навыка и идти по нему. Рецензенты '
+                        'EGM только читают — строку «Файл результата» им не писать, отчёт пишет главный контекст или `egm:egm-synthesizer`. Отчёт '
+                        'ревью → `evidence` пункта; находки, которые решено чинить, — свои пункты с цитатой из отчёта; расхождение документа с '
+                        'кодом (`/egm:egm-drift-report`) — пункт. Консилиум выбирает из 2–3 кандидатов, EGM проверяет один документ — не путать.\n'
+                        'EGM artifact directory: {dir}'),
+           'egm_found': 'Рыбослоник (EGM {v}) найден и подключён: рецензенты читают свои инструкции без запросов, файл результата с них не требуется.',
+           'egm_installed': 'Рыбослоник (EGM {v}) установлен из {src} (область {scope}) и подключён. Перезапустите Claude Code — появятся команды /egm:…',
+           'egm_enabled': 'Рыбослоник (EGM {v}) был выключен — включён и подключён.',
+           'egm_no_cli': ('Рыбослоник НЕ установлен: не найдена программа claude (Claude Code CLI). Поставьте вручную: '
+                          '`claude plugin marketplace add {src}` и `claude plugin install egm@egm`, затем запустите установку Прораба снова. '
+                          'Прораб работает и без него.'),
+           'egm_failed': ('Рыбослоник НЕ установлен ({why}). Вручную: `claude plugin marketplace add {src}` и `claude plugin install egm@egm`, '
+                          'затем установка Прораба снова. Прораб работает и без него.'),
+           'egm_kept': 'Рыбослоник оставлен: это плагин Claude Code, а не проекта. Убрать: `claude plugin uninstall egm@egm`.',
            'panel_rule': ('10. **Важное, дорогое решение → консилиум моделей** (модуль panel, его включил владелец). Навык `foreman-panel`: один бриф '
                           'без секретов → независимые ответы (`python .foreman/foreman.py panel run …` + свои субагенты других моделей) → проверка '
                           'утверждений → `DECISION.md` → владельцу до сборки. Перед отправкой брифа наружу — спросить владельца.'),
@@ -98,6 +125,24 @@ TXT = {
                         '— `material skip M-… --why "…"`. The third variant of the same script — stop: 2–3 different approaches in '
                         'OPTIONS.md, pick one. A refusal of Foreman is always one and has an exit: read the reason, do not just repeat. «Advisor (event N)» '
                         '— a reason to call a strong advisor (if the owner switched it on): your call, a brief ≤ 700 words, a ceiling of calls a day.'),
+           'egm_rule': ('{n}. **The Elephant-Goldfish Model (EGM) — design before code** (module egm). A costly decision (architecture, data '
+                        'format, public API, the stack) → the item gets a probe on the design doc and on the review report; code comes after the '
+                        'review. Small things — without EGM (a review is expensive). The commands `/egm:egm-brainstorm`, `/egm:egm-draft`, '
+                        '`/egm:egm-review`, `/egm:egm-drift-report`, `/egm:egm-lite` are the owner\'s to start: the Skill tool does not run them; '
+                        'asked without a command — read the skill\'s `SKILL.md` and follow it. EGM reviewers only read — no «Output file» line for '
+                        'them, the main context or `egm:egm-synthesizer` writes the report. The review report → the item\'s `evidence`; findings '
+                        'chosen to fix — their own items quoting the report; a doc that drifted from the code (`/egm:egm-drift-report`) — an item. '
+                        'The council picks among 2–3 candidates, EGM reviews one document — do not confuse them.\n'
+                        'EGM artifact directory: {dir}'),
+           'egm_found': 'The Elephant-Goldfish Model (EGM {v}) found and bridged: reviewers read their instructions without prompts, no output file is asked of them.',
+           'egm_installed': 'The Elephant-Goldfish Model (EGM {v}) installed from {src} (scope {scope}) and bridged. Restart Claude Code — the /egm:… commands appear.',
+           'egm_enabled': 'The Elephant-Goldfish Model (EGM {v}) was disabled — enabled and bridged.',
+           'egm_no_cli': ('The Elephant-Goldfish Model is NOT installed: the claude program (Claude Code CLI) was not found. Install it by hand: '
+                          '`claude plugin marketplace add {src}` and `claude plugin install egm@egm`, then run the Foreman installer again. '
+                          'Foreman works without it.'),
+           'egm_failed': ('The Elephant-Goldfish Model is NOT installed ({why}). By hand: `claude plugin marketplace add {src}` and '
+                          '`claude plugin install egm@egm`, then the Foreman installer again. Foreman works without it.'),
+           'egm_kept': 'The Elephant-Goldfish Model stays: it is a Claude Code plugin, not the project\'s. To remove: `claude plugin uninstall egm@egm`.',
            'panel_rule': ('10. **An important, costly decision → the model panel** (module panel, switched on by the owner). Skill `foreman-panel`: one '
                           'brief without secrets → independent answers (`python .foreman/foreman.py panel run …` + own subagents of other models) → '
                           'check the claims → `DECISION.md` → to the owner before building. Ask the owner before the brief leaves the machine.'),
@@ -167,8 +212,128 @@ ACT_MODULES = ('materials', 'act_recall', 'heartbeat', 'attempts', 'engines', 'a
 # (the council of 11.11: recall by the action and the heartbeat were the noise of a real day — switches, off by default; the advisor
 #  (2.6) is the owner's decision — its events and ceiling are his)
 ACT_DEFAULT = {'materials': True, 'act_recall': False, 'heartbeat': False, 'attempts': True, 'engines': True, 'advisor': False}
-ALL_MODULES = ('promises', 'lessons', 'board', 'panel', 'contract', 'rules_paths') + ACT_MODULES
+ALL_MODULES = ('promises', 'lessons', 'board', 'panel', 'contract', 'rules_paths', 'egm') + ACT_MODULES
 TOOL_MATCH = 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Agent|Task'
+
+# ---------------------------------------------------------------- module egm (2.7): the Elephant-Goldfish Model
+# (the owner, 21.11: «сделай интеграцию прораба и рыбослоника, так что бы при установке прораба ставился и он», then «Ставить
+#  всегда». A BRIDGE, not a copy: EGM is Google's plugin with its own releases — a copy inside Foreman would fall behind. Measured on
+#  the author's machine 21.11: an EGM reviewer runs under Foreman's hooks with no Foreman text in its context (omitClaudeMd); its
+#  persona files live OUTSIDE the project (the plugin's folder), so read rules are needed; and the reviewers cannot write — rule 10's
+#  «Файл результата» would have blocked them once (fixed in foreman.py: contract.readonly_types gets them while the module is on).)
+EGM_DEFAULT = {'source': 'google/elephant-goldfish-model', 'scope': 'user', 'artifact_dir': 'docs/designs'}
+EGM_DIRS = ('agents', 'docs', 'resources', 'skills')
+EGM_OK = ('found', 'installed', 'enabled')
+
+
+def _cli_version(p):
+    """(2, 1, 321) from …\\claude-code\\2.1.321\\…\\claude.exe — the newest copy of the desktop app's CLI wins"""
+    m = re.search(r'claude-code[\\/](\d+(?:\.\d+)*)', p)
+    return tuple(int(x) for x in m.group(1).split('.')) if m else ()
+
+
+def claude_cli():
+    """the Claude Code CLI as an argv prefix, or None. FOREMAN_CLAUDE_CLI first (a path — a .py runs with this Python; «none» = no CLI,
+    the tests); then `claude` on PATH; then the copy the desktop app ships (21.11: on the author's Windows machine the only CLI was
+    %LOCALAPPDATA%\\Claude-Data\\<app>\\claude-code\\<version>\\<hash>\\claude.exe — not on PATH); then the native installer's place"""
+    env = os.environ.get('FOREMAN_CLAUDE_CLI', '').strip()
+    if env:
+        return None if env.lower() == 'none' else [sys.executable, env] if env.endswith('.py') else [env]
+    w = shutil.which('claude')
+    if w:
+        return [w]
+    lad = os.environ.get('LOCALAPPDATA', '')
+    found = glob.glob(os.path.join(lad, 'Claude-Data', '*', 'claude-code', '*', '*', 'claude.exe')) if lad else []
+    if found:
+        return [max(found, key=lambda p: (_cli_version(p), os.path.getmtime(p)))]
+    for p in (os.path.join(os.path.expanduser('~'), '.local', 'bin', 'claude'), os.path.join(os.path.expanduser('~'), '.claude', 'local', 'claude')):
+        for q in (p, p + '.exe'):
+            if os.path.isfile(q):
+                return [q]
+    return None
+
+
+def run_cli(cli, *args, timeout=300):
+    """(exit code or None, output); never raises — the EGM step must not break Foreman's install"""
+    try:
+        r = subprocess.run(list(cli) + list(args), capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
+        return r.returncode, (r.stdout or '') + (r.stderr or '')
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, str(e)
+
+
+def cli_json(cli, *args):
+    code, text = run_cli(cli, *args, '--json')
+    try:
+        return json.loads(text[text.index('['):]) if code == 0 else None
+    except ValueError:
+        return None
+
+
+def egm_plugin(cli):
+    """the installed EGM plugin's row of `claude plugin list --json` (id egm@…), or None"""
+    return next((p for p in (cli_json(cli, 'plugin', 'list') or []) if isinstance(p, dict) and str(p.get('id', '')).startswith('egm@')), None)
+
+
+def rule_path(p):
+    """a path in Claude Code's permission-rule form: //c/Users/… on Windows (a lower-case drive, no colon — «//C:/…» does not match,
+    EGM's docs/claude.md), //home/… elsewhere"""
+    p = os.path.abspath(p).replace('\\', '/').rstrip('/')
+    return '//' + p[0].lower() + p[2:] if re.match(r'^[A-Za-z]:/', p) else '/' + p if p.startswith('/') else p
+
+
+def egm_root(plug):
+    """where the plugin's files are READ from: the source folder of a folder marketplace (21.11: ${CLAUDE_PLUGIN_ROOT} was the clone,
+    not the cache), else the cache folder with its version segment as «*» (a rule naming one version stops matching after an update)"""
+    if plug.get('readFromFolder'):
+        return rule_path(plug['readFromFolder'])
+    ip = rule_path(plug.get('installPath') or '')
+    v = str(plug.get('version') or '')
+    return ip[:-len(v)] + '*' if v and ip.endswith('/' + v) else ip
+
+
+def egm_setup(cfg):
+    """find EGM → bridge it; missing → add the marketplace (if not known) and install; disabled → enable. Fills cfg['egm'] and returns
+    the read rules for settings.local.json ([] when EGM is not there). Every failure is said once, with the commands to run by hand"""
+    e = cfg['egm']
+    cli = claude_cli()
+    if not cli:
+        e.update(status='no_cli'); out(L['egm_no_cli'].format(src=e['source'])); return []
+    plug, status = egm_plugin(cli), 'found'
+    if plug is None:
+        if 'egm' not in {m.get('name') for m in (cli_json(cli, 'plugin', 'marketplace', 'list') or []) if isinstance(m, dict)}:
+            code, text = run_cli(cli, 'plugin', 'marketplace', 'add', e['source'], '--scope', e['scope'])
+            if code != 0:
+                e.update(status='failed'); out(L['egm_failed'].format(why=(text.strip().splitlines() or ['?'])[-1][:200], src=e['source'])); return []
+        code, text = run_cli(cli, 'plugin', 'install', 'egm@egm', '--scope', e['scope'])
+        plug, status = egm_plugin(cli), 'installed'
+        if code != 0 or plug is None:
+            e.update(status='failed'); out(L['egm_failed'].format(why=(text.strip().splitlines() or ['?'])[-1][:200], src=e['source'])); return []
+    elif plug.get('enabled') is False:
+        run_cli(cli, 'plugin', 'enable', plug['id'])
+        plug, status = egm_plugin(cli), 'enabled'
+        if plug is None or plug.get('enabled') is False:
+            e.update(status='failed'); out(L['egm_failed'].format(why='plugin enable', src=e['source'])); return []
+    root = egm_root(plug)
+    e.update(status=status, version=str(plug.get('version') or ''), id=plug.get('id'), root=root)
+    out(L['egm_' + status].format(v=e['version'], src=e['source'], scope=e['scope']))
+    return [f'Read({root}/{d}/**)' for d in EGM_DIRS] if root else []
+
+
+def set_read_rules(settings, old, new):
+    """settings.local.json permissions.allow: our previous EGM rules out, the new ones in (the owner's own rules are never touched)"""
+    perm = settings.get('permissions') if isinstance(settings.get('permissions'), dict) else {}
+    allow = [r for r in (perm.get('allow') or []) if r not in old]
+    allow += [r for r in new if r not in allow]
+    if allow:
+        settings['permissions'] = {**perm, 'allow': allow}
+    elif perm:
+        rest = {k: v for k, v in perm.items() if k != 'allow'}
+        if rest:
+            settings['permissions'] = rest
+        else:
+            settings.pop('permissions', None)
+    return settings
 
 
 def hooks_block(proj, promises=True, contract=True, rules_paths=True, act=True):
@@ -212,7 +377,7 @@ def strip_ours(settings):
     return settings
 
 
-def claude_section(proj, lang, remove=False, promises=True, hint='', panel=False, contract=False, act=False):
+def claude_section(proj, lang, remove=False, promises=True, hint='', panel=False, contract=False, act=False, egm_dir=''):
     p = os.path.join(proj, 'CLAUDE.md')
     s = io.open(p, encoding='utf-8').read() if os.path.exists(p) else ''
     if (START in s) != (END in s):                          # (one mark without the other: never guess where the section ends)
@@ -237,7 +402,9 @@ def claude_section(proj, lang, remove=False, promises=True, hint='', panel=False
             sec += '\n' + TXT[lang]['contract_rule'].format(n=11 if panel else 10)
         if act:                                             # (2.5: knowledge at the moment of action — what its notes and refusals mean)
             sec += '\n' + TXT[lang]['act_rule'].format(n=10 + bool(panel) + bool(contract))
-        s = (s.rstrip('\n') + '\n\n' if s.strip() else '') + START + '\n' + sec + '\n' + END + '\n'
+        if egm_dir:                                         # (2.7: only when EGM is really there — a rule about a missing plugin misleads)
+            sec += '\n' + TXT[lang]['egm_rule'].format(n=10 + bool(panel) + bool(contract) + bool(act), dir=egm_dir)
+        s =(s.rstrip('\n') + '\n\n' if s.strip() else '') + START + '\n' + sec + '\n' + END + '\n'
     if s.strip() or os.path.exists(p):
         io.open(p, 'w', encoding='utf-8', newline='\n').write(s)
 
@@ -305,7 +472,7 @@ def put(src, dst, bdir):
     shutil.copy2(src, dst)
 
 
-def install(proj, lang, yes_all, modules=None):
+def install(proj, lang, yes_all, modules=None, egm_source=''):
     if not ask(L['confirm'].format(p=proj), yes_all):
         out(L['cancel']); return 1
     fdir = os.path.join(proj, '.foreman')
@@ -319,8 +486,13 @@ def install(proj, lang, yes_all, modules=None):
     cfg['council'] = {'candidates': 2, 'max_rounds': 3, 'stop_after': 2, **(cfg.get('council') or {})}
     cfg['modules'] = {'promises': True, 'lessons': True, 'board': False, 'panel': False, 'contract': True, 'rules_paths': True,
                       **ACT_DEFAULT, **(cfg.get('modules') or {})}
+    cfg['modules'].setdefault('egm', True)                  # (2.7: the owner «Ставить всегда» — on for a new install AND an update)
     if modules is not None:
         cfg['modules'] = {m: m in modules for m in ALL_MODULES}
+    egm_old = list((cfg.get('egm') or {}).get('rules') or [])   # (the read rules the previous install wrote — replaced, not doubled)
+    cfg['egm'] = {**EGM_DEFAULT, **(cfg.get('egm') or {})}
+    if egm_source:
+        cfg['egm']['source'] = egm_source
     # (2.5, act.py: the hot rule books for recall by the action and the heartbeat; the engine map — both the project's to fill)
     cfg['act'] = {'hot_books': [], **(cfg.get('act') or {})}
     cfg.setdefault('engines', [])
@@ -334,6 +506,11 @@ def install(proj, lang, yes_all, modules=None):
                       'record_paths': [], 'record_hint': '', 'confirm_days': 60, 'memory_dir': 'auto', 'index_skills': True, **(cfg.get('lessons') or {})}
     write_json(os.path.join(fdir, 'config.json'), cfg)
     panel_offer(proj, fdir, cfg, yes_all, modules)
+    egm_new = egm_setup(cfg) if cfg['modules'].get('egm') else []
+    if not cfg['modules'].get('egm'):
+        cfg['egm']['status'] = 'off'
+    cfg['egm']['rules'] = egm_new
+    write_json(os.path.join(fdir, 'config.json'), cfg)
     for n in ('promises.jsonl', 'inbox.jsonl', 'rules.jsonl', 'eval.jsonl', 'events.jsonl', 'owner.jsonl'):
         io.open(os.path.join(fdir, n), 'a', encoding='utf-8').close()
     mark_legacy(fdir)
@@ -367,11 +544,13 @@ def install(proj, lang, yes_all, modules=None):
     for ev, groups in hooks_block(proj, cfg['modules'].get('promises', True), cfg['modules'].get('contract', True),
                                   cfg['modules'].get('rules_paths', True), act).items():
         hooks.setdefault(ev, []).extend(groups)
+    set_read_rules(settings, egm_old, egm_new)
     write_json(sp, settings)
     if cfg['modules'].get('rules_paths', True) and cfg['modules'].get('lessons', True):   # (the active rules with paths → .claude/rules)
         subprocess.run([sys.executable, os.path.join(fdir, 'foreman.py'), 'rules', 'export'], capture_output=True)
     claude_section(proj, lang, promises=cfg['modules'].get('promises', True), hint=str(cfg['lessons'].get('record_hint') or '')[:160],
-                   panel=cfg['modules'].get('panel', False), contract=cfg['modules'].get('contract', True), act=act)
+                   panel=cfg['modules'].get('panel', False), contract=cfg['modules'].get('contract', True), act=act,
+                   egm_dir=cfg['egm']['artifact_dir'] if cfg['egm'].get('status') in EGM_OK else '')
     out(L['done'])
     promises = cfg['modules'].get('promises', True)
     ok = selftest(proj, promises)
@@ -406,8 +585,9 @@ def uninstall(proj, purge, yes_all):
     if not ask(L['confirm_un'].format(p=proj), yes_all):
         out(L['cancel']); return 1
     sp = os.path.join(proj, '.claude', 'settings.local.json')
-    if os.path.exists(sp):
-        write_json(sp, strip_ours(read_json(sp, {})))
+    egm = read_json(os.path.join(proj, '.foreman', 'config.json'), {}).get('egm') or {}
+    if os.path.exists(sp):                                  # (2.7: the EGM read rules WE wrote go too; the plugin itself stays)
+        write_json(sp, set_read_rules(strip_ours(read_json(sp, {})), list(egm.get('rules') or []), []))
     skill = os.path.join(proj, '.claude', 'skills', 'foreman-council')
     for src, dst, _ in KIT_FILES:
         dst = os.path.join(proj, '.claude', dst)
@@ -428,6 +608,8 @@ def uninstall(proj, purge, yes_all):
         os.rmdir(rd)
     claude_section(proj, 'ru', remove=True)
     out(L['un_done'])
+    if egm.get('status') in EGM_OK:
+        out(L['egm_kept'])
     fdir = os.path.join(proj, '.foreman')
     if purge and os.path.isdir(fdir):
         aside = os.path.join(proj, f'.foreman_removed_{stamp()}')
@@ -445,7 +627,7 @@ def main(argv):
     out(SPLASH)
     if sys.version_info < (3, 8):
         out(L['py'].format(v=sys.version.split()[0])); return 1
-    pos = [a for i, a in enumerate(argv) if not a.startswith('--') and (i == 0 or argv[i - 1] not in ('--lang', '--modules'))]
+    pos = [a for i, a in enumerate(argv) if not a.startswith('--') and (i == 0 or argv[i - 1] not in ('--lang', '--modules', '--egm-source'))]
     proj = pos[0] if pos else ''
     if not proj:
         try:
@@ -463,7 +645,9 @@ def main(argv):
     mods = None
     if '--modules' in argv and argv.index('--modules') + 1 < len(argv):
         mods = {m.strip() for m in argv[argv.index('--modules') + 1].split(',') if m.strip()}
-    return install(proj, lang, '--yes' in argv, mods)
+    src = argv[argv.index('--egm-source') + 1] if '--egm-source' in argv and argv.index('--egm-source') + 1 < len(argv) else ''
+    src = os.path.abspath(src) if src and os.path.isdir(src) else src     # (a local clone: the CLI runs elsewhere — give it the full path)
+    return install(proj, lang, '--yes' in argv, mods, src)
 
 
 L = TXT['ru']

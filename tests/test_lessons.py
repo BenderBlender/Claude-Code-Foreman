@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+os.environ.setdefault('FOREMAN_CLAUDE_CLI', 'none')   # (2.7: the installer never runs the real Claude CLI in a test — module egm)
 import tempfile
 
 try:
@@ -93,10 +94,10 @@ try:
     check('the prompt hook is «hook prompt»', 'hook prompt' in json.dumps(settings))
     cfg = json.load(io.open(f('config.json'), encoding='utf-8'))
     check('modules: promises + lessons on, board and panel off (2.4: contract and rules_paths on; 2.5: materials, attempts, engines on, '
-          'act_recall and heartbeat off — the council of 11.11)',
+          'act_recall and heartbeat off — the council of 11.11; 2.7: egm on — the owner «Ставить всегда»)',
           cfg['modules'] == {'promises': True, 'lessons': True, 'board': False, 'panel': False, 'contract': True, 'rules_paths': True,
                              'materials': True, 'act_recall': False, 'heartbeat': False, 'attempts': True, 'engines': True,
-                             'advisor': False}, cfg.get('modules'))
+                             'advisor': False, 'egm': True}, cfg.get('modules'))
 
     # the empty start — an ordinary message costs 0 characters; an ask gets only the inbox note
     o = hook(proj, 'prompt', {'prompt': 'интересно, как вообще устроены такие системы памяти у агентов'})

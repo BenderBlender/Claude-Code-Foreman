@@ -249,6 +249,35 @@ One more lesson from the same repository, as a measurement: four games were buil
 written before the first line of code; two blind reviewers and a human playtest ranked that build last. The documents bought
 traceability, not a better game. Foreman is not about paperwork: one quote, a few probes, a stamp.
 
+## The Elephant-Goldfish Model (EGM) installs with Foreman (2.7)
+
+The [Elephant-Goldfish Model](https://github.com/google/elephant-goldfish-model) (by Google, Apache-2.0; the owner calls it
+«рыбослоник», the fish-elephant) is a Claude Code plugin: a design document and isolated reviewers that read it «with fresh eyes».
+Foreman installs it together with itself (module `egm`). The two barely overlap:
+- **Foreman** answers WHAT was asked and is it PROVEN done.
+- **EGM** answers HOW it is designed and does the design survive fresh eyes.
+
+EGM is for costly decisions (architecture, data format, public API, the stack), not small fixes: a review is expensive
+(measured: ≈ 7k tokens for one empty reviewer run; a full review — tens of thousands, an estimate).
+
+- **A bridge, not a copy.** EGM is a plugin with its own releases; Foreman does not vendor it. The installer finds the Claude Code CLI
+  (`FOREMAN_CLAUDE_CLI`, `claude` on PATH, the desktop app's own copy on Windows, `~/.local/bin/claude`). Already installed → bridged;
+  missing → `claude plugin marketplace add google/elephant-goldfish-model` and `claude plugin install egm@egm` (scope user, as EGM's
+  authors install it); disabled → enabled. Another source: `--egm-source <owner/repo | URL | local folder>`.
+- **What is written into the project.** Four read rules for the plugin's agents, docs, resources and skills in
+  `.claude/settings.local.json` (the reviewers read their personas from the plugin folder, outside the project). EGM's eight reviewer
+  agent types are exempt from the subagent contract: they only read (Read/Grep/Glob), and the «Output file» rule would have blocked
+  them; the synthesizer and the bootstrap orchestrator stay under the contract. One rule in the `CLAUDE.md` section: design before
+  code; the `/egm:…` commands are the owner's to start; a review report is an item's evidence; findings become items; a drift report
+  becomes items; a council is not a review. Plus the line `EGM artifact directory: docs/designs`.
+- **Never breaks Foreman.** No CLI or a failure → Foreman still installs, and the message gives the two manual commands. With
+  `--modules …` the module is on only if named.
+- **The one thing outside the project folder** is the plugin itself, which lives in Claude Code's plugin store. Uninstalling Foreman
+  removes the read rules it wrote and the rule in `CLAUDE.md`, and keeps the plugin (remove it with `claude plugin uninstall egm@egm`).
+
+Checked on the author's machine on 21.11: an EGM reviewer ran under Foreman's hooks; its context had no Foreman text (EGM's
+`omitClaudeMd` isolation intact); Foreman logged `agent_start` / `agent_stop`; no blocks.
+
 ## Measured and not adopted (2.4.1)
 
 Foreman's recall is lexical: stems, a trigger field, Keys, a concept lexicon, a law layer. A council of three models proposed a
@@ -437,7 +466,7 @@ Self-test: the control worked (the fake probes failed), the session hook answers
 <details>
 <summary><b>What exactly changes in your project</b></summary>
 
-Nothing outside the project folder is touched.
+Nothing outside the project folder is touched, except the EGM plugin itself (see the 2.7 section), which lives in Claude Code's plugin store.
 
 | What | Where | Notes |
 |---|---|---|
@@ -447,6 +476,7 @@ Nothing outside the project folder is touched.
 | The `foreman` agent | `.claude/agents/foreman.md` | |
 | The blind judge | `.claude/agents/foreman-judge.md` | used by the council |
 | The council procedure | `.claude/skills/foreman-council/SKILL.md` | loaded only when a council runs |
+| EGM bridge (2.7) | four read rules in `.claude/settings.local.json` and one rule in the `CLAUDE.md` section; the plugin itself is in Claude Code's plugin store | a bridge to the `egm@egm` plugin; uninstalling Foreman keeps the plugin |
 | A rules section | `CLAUDE.md`, between `<!-- foreman:start -->` and `<!-- foreman:end -->` | the rest of the file is left alone |
 
 </details>
@@ -554,7 +584,7 @@ In Windows PowerShell 5.1 the quotes inside a JSON argument get stripped: put th
 ./install.sh /path/to/project --uninstall --lang en    # Windows: install.bat "C:\path\to\project" --uninstall --lang en
 ```
 
-This removes the hooks, the agent and the `CLAUDE.md` section. **Your data in `.foreman/` stays.** Add `--purge` to move `.foreman/` aside as `.foreman_removed_<time>`. It is never erased.
+This removes the hooks, the agent and the `CLAUDE.md` section (and the EGM read rules it wrote; the EGM plugin itself stays: `claude plugin uninstall egm@egm`). **Your data in `.foreman/` stays.** Add `--purge` to move `.foreman/` aside as `.foreman_removed_<time>`. It is never erased.
 
 ## FAQ
 
@@ -604,7 +634,7 @@ rulings live in `.foreman/rules.jsonl` with your exact words; Claude's own notes
 <details>
 <summary><b>I don't want the lessons, only the promises.</b></summary>
 
-Install with `--modules promises` (or set `"modules": {"lessons": false}` in `.foreman/config.json`). An off module adds nothing to any hook.
+Install with `--modules promises` (EGM is then not installed either: module `egm` is on only if named; or set `"modules": {"lessons": false}` in `.foreman/config.json`). An off module adds nothing to any hook.
 </details>
 
 <details>

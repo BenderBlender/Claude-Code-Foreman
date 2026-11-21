@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.7.0 — 2026-11-21 · The Elephant-Goldfish Model (EGM) installs with Foreman
+
+The owner, 21.11: «сделай интеграцию прораба и рыбослоника, так что бы при установке прораба ставился и он», then «Ставить всегда».
+Foreman answers WHAT was asked and is it PROVEN done; EGM (Google, Apache-2.0, https://github.com/google/elephant-goldfish-model) answers
+HOW it is designed and does it survive fresh eyes (a design doc + isolated reviewers). A bridge, not a copy: EGM is a Claude Code
+plugin with its own releases; Foreman does not vendor it. EGM is for costly decisions (architecture, data format, public API, the
+stack), not small fixes: one empty reviewer run ≈ 7k tokens (measured), a full review — tens of thousands (estimate).
+- New module `egm`. The installer finds the Claude Code CLI (`FOREMAN_CLAUDE_CLI`, `claude` on PATH, the desktop app's own copy on
+  Windows, `~/.local/bin/claude`). EGM installed → bridged; missing → `claude plugin marketplace add google/elephant-goldfish-model` +
+  `claude plugin install egm@egm` (scope user); disabled → enabled. `--egm-source <owner/repo | URL | local folder>` changes the source.
+- The bridge: 4 read rules (the plugin's agents / docs / resources / skills) in `.claude/settings.local.json` — the reviewers read their
+  personas from the plugin folder, outside the project; EGM's 8 reviewer agent types are read-only for the subagent contract (they have
+  Read/Grep/Glob only, and the «Файл результата» rule would have blocked them); the synthesizer and the bootstrap orchestrator stay
+  under it. One rule in the `CLAUDE.md` section (design before code; the `/egm:…` commands are the owner's to start; review report →
+  item evidence; findings → items; drift report → items; council ≠ review) plus the line `EGM artifact directory: docs/designs`.
+- Never breaks Foreman: no CLI or a failure → Foreman still installs, the message gives the two manual commands. With `--modules …`
+  the module is on only if named.
+- The one thing outside the project folder is the plugin itself (Claude Code's plugin store). Uninstalling Foreman removes the read
+  rules it wrote and the rule, and keeps the plugin (`claude plugin uninstall egm@egm` removes it).
+- Checked on the author's machine on 21.11: an EGM reviewer ran under Foreman's hooks; its context had no Foreman text (EGM's
+  `omitClaudeMd` isolation intact); Foreman logged `agent_start` / `agent_stop`; no blocks.
+- Tests: new `tests/test_egm.py` (a fake Claude CLI, `tests/fixtures/fake_claude_cli.py`); every existing suite sets
+  `FOREMAN_CLAUDE_CLI=none`, so a test never runs the real CLI. All suites green.
+
 ## 2.6.3 — 2026-11-12 · A parent session's brief is not the owner
 
 Reported by the author's project, twice on 12.11: a side session's FIRST message is the brief its parent session wrote — it starts

@@ -223,6 +223,10 @@ T = {
 }
 
 
+EGM_READERS = tuple('egm:egm-' + n for n in ('codebase-details', 'comprehension', 'design', 'implementation-readiness',
+                                              'inventive-catalyst', 'structural', 'style', 'zoom-out'))
+
+
 def config():
     council = {'candidates': 2, 'max_rounds': 3, 'stop_after': 2}
     c = {'lang': 'ru', 'stale_days': 3, 'allow_cmd': False, 'orphans': {'candidates': [], 'corpus': []}, 'extra_ask_cues': []}
@@ -235,13 +239,19 @@ def config():
     # (2.5: knowledge at the moment of action — act.py: materials, recall by the action, the heartbeat, attempts, engines; recall by
     #  the action and the heartbeat are switches, OFF until the owner turns them on — the council of 11.11, measured on a real day)
     c['modules'] = {'promises': True, 'lessons': True, 'board': False, 'contract': True, 'rules_paths': True, 'materials': True,
-                    'act_recall': False, 'heartbeat': False, 'attempts': True, 'engines': True, 'advisor': False,
+                    'act_recall': False, 'heartbeat': False, 'attempts': True, 'engines': True, 'advisor': False, 'egm': False,
                     **(c.get('modules') or {})}
     # (2.4: agent types that cannot write a file — the contract only warns for them, never blocks)
     c['contract'] = {'readonly_types': ['Explore', 'Plan', 'claude-code-guide', 'statusline-setup', 'foreman-judge'],
                      # (2.6.2: a reading brief to a generic agent on an expensive model → a note; the built-ins' own models)
                      'reader_note': True, 'reader_types': ['general-purpose', 'claude', 'Explore', 'Plan'],
                      'reader_models': ['haiku', 'sonnet'], 'builtin_models': {'Explore': 'haiku'}, **(c.get('contract') or {})}
+    # (2.7, module egm: the Elephant-Goldfish Model's reviewers have Read / Grep / Glob only — a brief naming an output file must warn,
+    #  never block them; 21.11 on the author's project rule 10 would have held a reviewer once for a file it cannot write. The
+    #  synthesizer and the bootstrap orchestrator CAN write — they stay under the contract.)
+    if c['modules'].get('egm'):                    # (no status check: EGM installed by hand later is covered at once; without it no
+                                                   #  such agent type exists, so the entry costs nothing)
+        c['contract']['readonly_types'] = list(dict.fromkeys(list(c['contract'].get('readonly_types') or []) + list(EGM_READERS)))
     c['budget'] = {'prompt_chars': 1200, 'session_chars': 2000, 'recall_hits': 3, 'recall_chars': 700, 'hot_rows': 5, **(c.get('budget') or {})}
     return c
 
@@ -1071,14 +1081,19 @@ def _brief_of(path):
 
 
 def contract_path(text):
-    """the first output file a brief names; a placeholder or an example («например», «e.g.» just before it) is no contract"""
+    """the output file a brief names: the LAST one that opens a line (rule 10: the brief ENDS with that line), else the last one
+    anywhere; a placeholder or an example («например», «e.g.» just before it) is no contract.
+    (2.7, 21.11: a test-writing brief quoted «Файл результата: `out/x.md`» inside a test case's description and ended with its real
+    line; the first mention won, the agent was held for a file that was only test data, and the parent's Stop was told «этап НЕ
+    сделан» while the agent was still running)"""
     hits = []
     for rx in CONTRACT:
         for m in re.finditer(rx, text or ''):
             p, before = m.group(1).strip(), text[max(0, m.start() - 40):m.start()].lower()
             if p and not PLACEHOLDER.search(p) and p.lower() not in PLACEHOLDER_WORDS and not re.search(r'например|пример|e\.g\.|for example|such as', before):
-                hits.append((m.start(), p))
-    return min(hits)[1] if hits else None
+                line_head = text[text.rfind('\n', 0, m.start()) + 1:m.start()]
+                hits.append((not re.sub(r'[\s>*_\-•]', '', line_head), m.start(), p))   # (opens a line, position, path)
+    return max(hits)[2] if hits else None
 
 
 def _ts(s):

@@ -11,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import sys
+os.environ.setdefault('FOREMAN_CLAUDE_CLI', 'none')   # (2.7: the installer never runs the real Claude CLI in a test — module egm)
 import tempfile
 import time
 import urllib.error
