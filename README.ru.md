@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/foreman-banner-2.webp" alt="Прораб: обещания проекта не теряются. Для Claude Code. Консилиум для сложных случаев." width="100%">
+  <img src="assets/foreman-banner-antigravity.webp" alt="Прораб: обещания проекта не теряются. Для Antigravity и Claude Code. Консилиум для сложных случаев." width="100%">
 </p>
 
 <h1 align="center">Прораб · Foreman</h1>

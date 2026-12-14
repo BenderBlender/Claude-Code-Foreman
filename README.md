@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/foreman-banner-2.webp" alt="Foreman (Прораб): a project's promises don't get lost. For Claude Code. Council mode for the hard ones." width="100%">
+  <img src="assets/foreman-banner-antigravity.webp" alt="Foreman (Прораб): a project's promises don't get lost. For Antigravity and Claude Code. Council mode for the hard ones." width="100%">
 </p>
 
 <h1 align="center">Foreman · Прораб</h1>
