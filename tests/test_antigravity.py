@@ -1,0 +1,492 @@
+"""test_antigravity.py — end-to-end checks for Foreman's native Antigravity harness, plugin, hooks, and unified transcripts.
+
+Standard library only; isolated temp projects (keeps C: clean if TEMP is redirected).
+  python -X utf8 tests/test_antigravity.py            exit 0 = all passed
+"""
+
+import datetime as dt
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+os.environ.setdefault('FOREMAN_CLAUDE_CLI', 'none')
+
+KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PY = sys.executable
+
+
+def _read_text(path):
+    with io.open(path, encoding='utf-8') as f:
+        return f.read()
+
+
+def _read_bytes(path):
+    with io.open(path, 'rb') as f:
+        return f.read()
+
+
+def _write_text(path, text, append=False):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with io.open(path, 'a' if append else 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+
+
+def _read_json(path):
+    with io.open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def _run(cmd, cwd=None, stdin=None, env=None, shell=False):
+    merged_env = {**os.environ, 'FOREMAN_CLAUDE_CLI': 'none', 'PYTHONIOENCODING': 'utf-8', **(env or {})}
+    return subprocess.run(
+        cmd, cwd=cwd, input=stdin, capture_output=True, text=True, encoding='utf-8', errors='replace',
+        env=merged_env, shell=shell, timeout=30,
+    )
+
+
+def _install(proj, *args, env=None):
+    return _run([PY, '-X', 'utf8', os.path.join(KIT, 'install.py'), proj, '--yes', *args], env=env)
+
+
+def _fm(proj, *args, stdin=None, env=None):
+    r = _run([PY, '-X', 'utf8', os.path.join(proj, '.foreman', 'foreman.py'), *args], cwd=proj, stdin=stdin, env=env)
+    return r.returncode, (r.stdout or '') + (r.stderr or '')
+
+
+def _agy_hook(proj, event, payload, env=None):
+    r = _run(
+        [PY, '-X', 'utf8', os.path.join(proj, '.foreman', 'antigravity.py'), 'hook', event],
+        cwd=proj, stdin=json.dumps(payload, ensure_ascii=False), env=env,
+    )
+    assert r.returncode == 0, (event, r.returncode, r.stdout, r.stderr)
+    return json.loads(r.stdout)
+
+
+def _agy_cli(proj, *args, stdin=None, env=None):
+    return _run([PY, '-X', 'utf8', os.path.join(proj, '.foreman', 'antigravity.py'), *args], cwd=proj, stdin=stdin, env=env)
+
+
+def _jsonl(path):
+    if not os.path.exists(path):
+        return []
+    return [json.loads(l) for l in _read_text(path).splitlines() if l.strip()]
+
+
+def _write_transcript(path, rows):
+    _write_text(path, ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows))
+    return path
+
+
+class AntigravityForemanTest(unittest.TestCase):
+    def setUp(self):
+        self.base = tempfile.mkdtemp(prefix='foreman agy ')
+        self.addCleanup(lambda: shutil.rmtree(self.base, ignore_errors=True))
+        self.proj = os.path.join(self.base, 'proj with spaces')
+        os.makedirs(os.path.join(self.proj, 'src'), exist_ok=True)
+        _write_text(os.path.join(self.proj, 'src', 'app.py'), 'def main():\n    return 1\n')
+
+    def test_install_plugin_cmd_quoting_and_claude_coexistence(self):
+        # 1. Install Claude harness first
+        r_cl = _install(self.proj, '--harness', 'claude', '--lang', 'ru')
+        self.assertEqual(r_cl.returncode, 0, r_cl.stdout + r_cl.stderr)
+        cl_settings = os.path.join(self.proj, '.claude', 'settings.local.json')
+        cl_md = os.path.join(self.proj, 'CLAUDE.md')
+        self.assertTrue(os.path.exists(cl_settings))
+        self.assertTrue(os.path.exists(cl_md))
+        cl_settings_before = _read_bytes(cl_settings)
+        cl_md_before = _read_bytes(cl_md)
+
+        # 2. Install Antigravity harness (default on this branch) — must NOT touch .claude/ or CLAUDE.md
+        r_ag = _install(self.proj, '--lang', 'ru', '--modules', 'promises,lessons,panel,contract,rules_paths,materials,attempts,engines,advisor')
+        self.assertEqual(r_ag.returncode, 0, r_ag.stdout + r_ag.stderr)
+        self.assertEqual(_read_bytes(cl_settings), cl_settings_before)
+        self.assertEqual(_read_bytes(cl_md), cl_md_before)
+
+        pdir = os.path.join(self.proj, '.agents', 'plugins', 'foreman')
+        pj = _read_json(os.path.join(pdir, 'plugin.json'))
+        hj = _read_json(os.path.join(pdir, 'hooks.json'))
+        self.assertEqual(pj['name'], 'foreman')
+        fm_hooks = hj['foreman']
+        # Flat vs grouped schema check (agy-customizations docs/hooks.md)
+        for ev in ('SessionStart', 'PreInvocation', 'Stop'):
+            self.assertIsInstance(fm_hooks[ev], list)
+            self.assertIn('command', fm_hooks[ev][0])
+        for ev in ('PreToolUse', 'PostToolUse'):
+            self.assertIsInstance(fm_hooks[ev], list)
+            self.assertIn('matcher', fm_hooks[ev][0])
+            self.assertIn('hooks', fm_hooks[ev][0])
+
+        rules_md = _read_text(os.path.join(pdir, 'rules', 'AGENTS.md'))
+        self.assertIn('<!-- generated by Foreman -->', rules_md)
+        self.assertLess(len(rules_md.encode('utf-8')), 24000)
+        self.assertFalse(os.path.exists(os.path.join(self.proj, 'AGENTS.md')))
+        self.assertTrue(os.path.exists(os.path.join(pdir, 'skills', 'foreman-council', 'SKILL.md')))
+        self.assertTrue(os.path.exists(os.path.join(pdir, 'skills', 'foreman-panel', 'SKILL.md')))
+        self.assertTrue(os.path.exists(os.path.join(pdir, 'skills', 'foreman-audit', 'SKILL.md')))
+
+        # 3. Execute exact command from hooks.json in plugin dir via shell (including spaced path + Windows cmd /c!)
+        ss_cmd = fm_hooks['SessionStart'][0]['command']
+        payload = json.dumps({'conversationId': 'cmd-space-1', 'cwd': self.proj})
+        r_sh = _run(ss_cmd, cwd=pdir, stdin=payload, shell=True)
+        self.assertEqual(r_sh.returncode, 0, r_sh.stderr)
+        self.assertIn('injectSteps', json.loads(r_sh.stdout))
+        if os.name == 'nt':
+            r_raw = _run(f'cmd /c {ss_cmd}', cwd=pdir, stdin=payload, shell=False)
+            self.assertEqual(r_raw.returncode, 0, r_raw.stderr)
+            self.assertIn('injectSteps', json.loads(r_raw.stdout))
+
+        # 4. Uninstall Antigravity only — keeps modified skill, removes Foreman files, leaves .claude intact
+        council_skill = os.path.join(pdir, 'skills', 'foreman-council', 'SKILL.md')
+        _write_text(council_skill, '\n<!-- custom note -->\n', append=True)
+        r_un = _install(self.proj, '--uninstall', '--harness', 'antigravity')
+        self.assertEqual(r_un.returncode, 0, r_un.stdout + r_un.stderr)
+        self.assertFalse(os.path.exists(os.path.join(pdir, 'hooks.json')))
+        self.assertFalse(os.path.exists(os.path.join(pdir, 'plugin.json')))
+        self.assertTrue(os.path.exists(council_skill))
+        self.assertEqual(_read_bytes(cl_settings), cl_settings_before)
+        self.assertEqual(_read_bytes(cl_md), cl_md_before)
+
+    def test_preinvocation_dedup_checkpoint_and_prev_reply(self):
+        self.assertEqual(_install(self.proj, '--harness', 'antigravity', '--lang', 'ru').returncode, 0)
+        tp = _write_transcript(os.path.join(self.base, 'tr.jsonl'), [
+            {'step_index': 0, 'type': 'USER_INPUT', 'source': 'USER_EXPLICIT', 'created_at': '2026-12-14T10:00:00Z',
+             'content': '<USER_REQUEST>\nСделай кнопку экспорта в проекте.\n</USER_REQUEST>'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'created_at': '2026-12-14T10:00:05Z',
+             'content': 'Готово: P-001 — кнопка экспорта работает. Принять?'},
+        ])
+        cid = 'conv-preinv-1'
+        ss = _agy_hook(self.proj, 'SessionStart', {'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp})
+        self.assertIn('injectSteps', ss)
+
+        # System wrappers must be ignored
+        sys_res = _agy_hook(self.proj, 'PreInvocation', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+            'lastUserInput': '[plan review due] 30 invocations have run.',
+        })
+        self.assertEqual(sys_res, {})
+        self.assertEqual(_jsonl(os.path.join(self.proj, '.foreman', 'inbox.jsonl')), [])
+
+        # First real prompt with <USER_REQUEST> wrapper -> added to inbox & owner.jsonl, cleaned
+        ask = '<USER_REQUEST>\nДобавь экспорт отчёта в JSON.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>'
+        p1 = _agy_hook(self.proj, 'PreInvocation', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp, 'lastUserInput': ask,
+        })
+        self.assertIn('I-0001', p1['injectSteps'][0]['systemMessage']['systemMessage'])
+        inbox = _jsonl(os.path.join(self.proj, '.foreman', 'inbox.jsonl'))
+        self.assertEqual(len(inbox), 1)
+        self.assertEqual(inbox[0]['text'], 'Добавь экспорт отчёта в JSON.')
+        owner = _jsonl(os.path.join(self.proj, '.foreman', 'owner.jsonl'))
+        self.assertEqual(len(owner), 1)
+        self.assertIn('P-001', owner[0]['prev'])
+
+        # Second PreInvocation on the SAME step_index + prompt -> deduplicated!
+        p1_dup = _agy_hook(self.proj, 'PreInvocation', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp, 'lastUserInput': ask,
+        })
+        self.assertEqual(p1_dup, {})
+        self.assertEqual(len(_jsonl(os.path.join(self.proj, '.foreman', 'inbox.jsonl'))), 1)
+
+        # Add P-001 and accept using short «Да» on a new USER_INPUT step_index after PLANNER_RESPONSE
+        rc, pid = _fm(self.proj, 'add', json.dumps({'title': 'Экспорт', 'quote': 'экспорт', 'probes': ['file:src/app.py']}, ensure_ascii=False))
+        self.assertEqual((rc, pid.strip()), (0, 'P-001'))
+        _fm(self.proj, 'take', 'I-0001', '--as', 'P-001')
+
+        # Append CHECKPOINT + new USER_INPUT step_index=3 ("Да")
+        _write_transcript(tp, _jsonl(tp) + [
+            {'step_index': 2, 'type': 'CHECKPOINT', 'created_at': '2026-12-14T10:01:00Z', 'content': 'compacted'},
+            {'step_index': 3, 'type': 'USER_INPUT', 'source': 'USER_EXPLICIT', 'created_at': '2026-12-14T10:02:00Z',
+             'content': '<USER_REQUEST>\nДа\n</USER_REQUEST>'},
+        ])
+        p_cp = _agy_hook(self.proj, 'PreInvocation', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp, 'lastUserInput': '<USER_REQUEST>\nДа\n</USER_REQUEST>',
+        })
+        msg_cp = p_cp['injectSteps'][0]['systemMessage']['systemMessage']
+        self.assertIn('После сжатия контекста', msg_cp)
+        self.assertIn('P-001', msg_cp)
+        rc_acc, out_acc = _fm(self.proj, 'set', 'P-001', 'status=accepted', '--quote', 'Да')
+        self.assertEqual(rc_acc, 0, out_acc)
+
+    def test_pretooluse_deny_notes_buffer_reader_and_advisor(self):
+        self.assertEqual(_install(
+            self.proj, '--harness', 'antigravity', '--lang', 'ru',
+            '--modules', 'promises,lessons,contract,rules_paths,materials,attempts,engines,advisor',
+        ).returncode, 0)
+        cfg_p = os.path.join(self.proj, '.foreman', 'config.json')
+        cfg = _read_json(cfg_p)
+        cfg['advisor']['models'] = ['fable']
+        cfg['advisor']['day_max'] = 1
+        cfg['advisor']['brief_words'] = 10
+        _write_text(cfg_p, json.dumps(cfg, ensure_ascii=False, indent=2))
+
+        cid = 'conv-tools-1'
+        tp = _write_transcript(os.path.join(self.base, 'tr_tools.jsonl'), [
+            {'step_index': 0, 'type': 'USER_INPUT', 'source': 'USER_EXPLICIT', 'created_at': '2026-12-14T10:00:00Z',
+             'content': '<USER_REQUEST>\nСначала изучи файл @src/app.py и только потом делай сборку.\n</USER_REQUEST>'},
+        ])
+        # Register "first study" material via PreInvocation
+        pre = _agy_hook(self.proj, 'PreInvocation', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+            'lastUserInput': 'Сначала изучи файл @src/app.py и только потом делай сборку.',
+        })
+        self.assertIn('M-0001', pre['injectSteps'][0]['systemMessage']['systemMessage'])
+
+        # 1. Working run_command before reading material -> immediate deny!
+        d1 = _agy_hook(self.proj, 'PreToolUse', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+            'toolCall': {'id': 'tc1', 'name': 'run_command', 'args': {'CommandLine': 'python build.py', 'toolSummary': 'Run build'}},
+        })
+        self.assertEqual(d1.get('decision'), 'deny', d1)
+        self.assertIn('M-0001', d1.get('reason', ''))
+
+        # Clear material gate by marking skipped
+        _fm(self.proj, 'material', 'skip', 'M-0001', '--why', 'проверено вручную для теста')
+
+        # 2. Add active in-project path rule — in Antigravity mode edit_file inside project triggers note once!
+        _fm(self.proj, 'rule', 'add', json.dumps({
+            'when': 'editing src files', 'do': 'keep functions small', 'quote': 'держи функции мелкими', 'paths': ['src/**'],
+        }, ensure_ascii=False))
+        _agy_hook(self.proj, 'PreInvocation', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp, 'lastUserInput': 'R-001 принимаю',
+        })
+        rc, out = _fm(self.proj, 'rule', 'accept', 'R-001', '--quote', 'R-001 принимаю')
+        self.assertEqual(rc, 0, out)
+
+        e1 = _agy_hook(self.proj, 'PreToolUse', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+            'toolCall': {'id': 'tc2', 'name': 'edit_file', 'args': {'Path': os.path.join(self.proj, 'src', 'app.py'), 'Target': '1', 'Replacement': '2'}},
+        })
+        self.assertEqual(e1, {'decision': 'allow'})
+
+        # 3. reader_note: Model="flash" / "flash_lite" are quiet; "pro" / "inherit" (when not advisor) warn with flash/flash_lite hint
+        for cheap in ('flash', 'flash_lite'):
+            rc_c = _agy_hook(self.proj, 'PreToolUse', {
+                'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+                'toolCall': {'id': f'tc_{cheap}', 'name': 'invoke_subagent', 'args': {
+                    'TypeName': 'research', 'Role': 'Repo Reader', 'Model': cheap,
+                    'Prompt': 'Прочитай весь репозиторий и составь список модулей.',
+                }},
+            })
+            self.assertEqual(rc_c, {'decision': 'allow'})
+
+        for exp in ('pro', 'inherit'):
+            r_exp = _agy_hook(self.proj, 'PreToolUse', {
+                'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+                'toolCall': {'id': f'tc_{exp}', 'name': 'invoke_subagent', 'args': {
+                    'TypeName': 'research', 'Role': 'Repo Reader', 'Model': exp,
+                    'Prompt': 'Прочитай весь репозиторий и составь список модулей.',
+                }},
+            })
+            self.assertEqual(r_exp, {'decision': 'allow'})
+
+        # Flush buffered notes: should have rule note + reader notes for pro/inherit (and NOT flash/flash_lite)
+        flushed1 = _agy_hook(self.proj, 'PreInvocation', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp, 'lastUserInput': '',
+        })
+        notes1 = flushed1['injectSteps'][0]['systemMessage']['systemMessage']
+        self.assertIn('keep functions small', notes1)
+        self.assertIn('Model="flash"', notes1)
+        self.assertIn('«pro»', notes1)
+        self.assertIn('«inherit»', notes1)
+
+        # 4. advisor_call: switch advisor.models=['pro'], two calls >10 words -> buffered advisor notes
+        cfg = _read_json(cfg_p)
+        cfg['advisor']['models'] = ['pro']
+        _write_text(cfg_p, json.dumps(cfg, ensure_ascii=False, indent=2))
+        for idx in (4, 5):
+            a_res = _agy_hook(self.proj, 'PreToolUse', {
+                'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+                'toolCall': {'id': f'tc{idx}', 'name': 'invoke_subagent', 'args': {
+                    'TypeName': 'self', 'Role': 'Architect', 'Model': 'pro',
+                    'Prompt': 'очень длинный бриф ' * 8,
+                }},
+            })
+            self.assertEqual(a_res, {'decision': 'allow'})
+
+        flushed2 = _agy_hook(self.proj, 'PreInvocation', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp, 'lastUserInput': '',
+        })
+        notes2 = flushed2['injectSteps'][0]['systemMessage']['systemMessage']
+        self.assertIn('потолке 1', notes2)
+
+    def test_async_subagent_contract_posttooluse_and_stop(self):
+        self.assertEqual(_install(self.proj, '--harness', 'antigravity', '--lang', 'ru').returncode, 0)
+        cid = 'conv-sub-1'
+        tp = _write_transcript(os.path.join(self.base, 'tr_sub.jsonl'), [
+            {'step_index': 0, 'type': 'USER_INPUT', 'source': 'USER_EXPLICIT', 'created_at': '2026-12-14T10:00:00Z',
+             'content': '<USER_REQUEST>\nПроверь модуль.\n</USER_REQUEST>'},
+        ])
+        _agy_hook(self.proj, 'PreInvocation', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp, 'lastUserInput': 'Проверь модуль.',
+        })
+        _fm(self.proj, 'skip', 'I-0001', '--why', 'тестовое задание')
+
+        tc = {'id': 'sub-1', 'name': 'invoke_subagent', 'args': {
+            'TypeName': 'self', 'Role': 'Worker', 'Model': 'flash',
+            'Prompt': 'Сделай отчёт.\n\nФайл результата: `out/sub.md`',
+        }}
+        self.assertEqual(_agy_hook(self.proj, 'PreToolUse', {'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp, 'toolCall': tc}), {'decision': 'allow'})
+        # PostToolUse immediately after async spawn MUST NOT complain
+        self.assertEqual(_agy_hook(self.proj, 'PostToolUse', {'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp, 'toolCall': tc}), {})
+
+        # Non-NO_TOOL_CALL termination never blocks
+        self.assertEqual(_agy_hook(self.proj, 'Stop', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+            'terminationReason': 'USER_CANCELED', 'fullyIdle': True,
+        }), {})
+
+        # Real NO_TOOL_CALL + fullyIdle=True with missing out/sub.md -> continue!
+        st1 = _agy_hook(self.proj, 'Stop', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+            'terminationReason': 'NO_TOOL_CALL', 'fullyIdle': True, 'continuationActive': False,
+        })
+        self.assertEqual(st1.get('decision'), 'continue', st1)
+        self.assertIn('out/sub.md', st1.get('reason', ''))
+
+        # continuationActive=True -> never loops
+        st2 = _agy_hook(self.proj, 'Stop', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+            'terminationReason': 'NO_TOOL_CALL', 'fullyIdle': True, 'continuationActive': True,
+        })
+        self.assertEqual(st2, {})
+
+    def test_stop_lesson_gate_and_edit_gate_on_antigravity_transcript(self):
+        self.assertEqual(_install(self.proj, '--harness', 'antigravity', '--lang', 'ru').returncode, 0)
+        cid = 'conv-gates-1'
+        ts = dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z')
+        tp = _write_transcript(os.path.join(self.base, 'tr_gates.jsonl'), [
+            {'step_index': 0, 'type': 'USER_INPUT', 'source': 'USER_EXPLICIT', 'created_at': ts,
+             'content': '<USER_REQUEST>\nОпять ты забыл прогнать тесты!\n</USER_REQUEST>'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'created_at': ts,
+             'content': 'Прошу прощения, учту.', 'tool_calls': []},
+        ])
+        st_block = _agy_hook(self.proj, 'Stop', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+            'terminationReason': 'NO_TOOL_CALL', 'fullyIdle': True, 'continuationActive': False,
+        })
+        self.assertEqual(st_block.get('decision'), 'continue', st_block)
+        self.assertIn('поправ', st_block.get('reason', '').lower())
+
+        _write_transcript(tp, [
+            {'step_index': 0, 'type': 'USER_INPUT', 'source': 'USER_EXPLICIT', 'created_at': ts,
+             'content': '<USER_REQUEST>\nОпять ты забыл прогнать тесты!\n</USER_REQUEST>'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'created_at': ts,
+             'content': 'Записал правило.',
+             'tool_calls': [{'name': 'run_command', 'args': {'CommandLine': 'python -X utf8 .foreman/foreman.py rule add @r.json'}}]},
+        ])
+        self.assertEqual(_agy_hook(self.proj, 'Stop', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+            'terminationReason': 'NO_TOOL_CALL', 'fullyIdle': True, 'continuationActive': False,
+        }), {})
+
+        hooks_path = os.path.join(self.proj, '.agents', 'plugins', 'foreman', 'hooks.json')
+        _write_transcript(tp, [
+            {'step_index': 0, 'type': 'USER_INPUT', 'source': 'USER_EXPLICIT', 'created_at': ts,
+             'content': '<USER_REQUEST>\nПроверь настройки.\n</USER_REQUEST>'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'created_at': ts,
+             'content': 'Поправил.',
+             'tool_calls': [{'name': 'edit_file', 'args': {'Path': hooks_path, 'Target': '10', 'Replacement': '20'}}]},
+        ])
+        st_eg = _agy_hook(self.proj, 'Stop', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+            'terminationReason': 'NO_TOOL_CALL', 'fullyIdle': True, 'continuationActive': False,
+        })
+        self.assertEqual(st_eg.get('decision'), 'continue', st_eg)
+        self.assertIn('правка проверок', st_eg.get('reason', '').lower())
+
+        _write_transcript(tp, [
+            {'step_index': 2, 'type': 'USER_INPUT', 'source': 'USER_EXPLICIT', 'created_at': ts,
+             'content': '<USER_REQUEST>\nСледующий шаг.\n</USER_REQUEST>'},
+            {'step_index': 3, 'type': 'PLANNER_RESPONSE', 'created_at': ts,
+             'content': 'Обновил стейт.',
+             'tool_calls': [{'name': 'write_file', 'args': {'Path': os.path.join(self.proj, '.foreman', '.agy_state.json'), 'Content': '{}'}}]},
+        ])
+        self.assertEqual(_agy_hook(self.proj, 'Stop', {
+            'conversationId': cid, 'cwd': self.proj, 'transcriptPath': tp,
+            'terminationReason': 'NO_TOOL_CALL', 'fullyIdle': True, 'continuationActive': False,
+        }), {})
+
+    def test_replay_panel_recall_and_cli_fallback(self):
+        self.assertEqual(_install(self.proj, '--harness', 'antigravity', '--lang', 'ru', '--modules', 'promises,lessons,panel,materials,attempts,engines,heartbeat').returncode, 0)
+
+        # 1. recall: transitive replaced_by + indexing .agents/plugins/.../SKILL.md and AGENTS.md
+        _write_text(
+            os.path.join(self.proj, 'AGENTS.md'),
+            '# Workspace Rules\n\nAlways compile release binaries on drive M: with TEMP pinned outside drive C:.\n',
+        )
+        _fm(self.proj, 'rule', 'add', json.dumps({'when': 'old rule', 'do': 'old way', 'quote': 'старое правило', 'keys': 'старое'}, ensure_ascii=False),
+            '--situation', 'ситуация про старое правило и тест')
+        _fm(self.proj, 'rule', 'add', json.dumps({'when': 'mid rule', 'do': 'mid way', 'quote': 'среднее правило', 'keys': 'среднее'}, ensure_ascii=False))
+        _fm(self.proj, 'rule', 'add', json.dumps({'when': 'new rule', 'do': 'use new way', 'quote': 'новое правило старое тест', 'keys': 'старое тест новое'}, ensure_ascii=False))
+        _agy_hook(self.proj, 'PreInvocation', {'conversationId': 'r1', 'cwd': self.proj, 'lastUserInput': 'R-003 принимаю правило'})
+        _fm(self.proj, 'rule', 'accept', 'R-003', '--quote', 'R-003 принимаю правило')
+        _fm(self.proj, 'rule', 'replace', 'R-001', '--by', 'R-002')
+        _fm(self.proj, 'rule', 'replace', 'R-002', '--by', 'R-003')
+        rc, out_eval = _fm(self.proj, 'recall', '--eval')
+        self.assertEqual(rc, 0, out_eval)
+        self.assertIn('recall@3 1.0', out_eval)
+        rc, out_rec = _fm(self.proj, 'recall', 'консилиум моделей panel review')
+        self.assertIn('foreman-panel', out_rec)
+        rc, out_ag = _fm(self.proj, 'recall', 'compile release binaries TEMP pinned outside drive')
+        self.assertIn('AGENTS.md', out_ag)
+
+        # 2. panel: Antigravity detect, manual member, sandbox_dir, double-date fix
+        cfg_p = os.path.join(self.proj, '.foreman', 'config.json')
+        cfg = _read_json(cfg_p)
+        sb = os.path.join(self.base, 'ext_sandbox')
+        cfg['panel']['sandbox_dir'] = sb
+        cfg['panel']['members'] = [{'name': 'neon', 'kind': 'manual', 'label': 'Neon web chat', 'enabled': True}]
+        _write_text(cfg_p, json.dumps(cfg, ensure_ascii=False, indent=2))
+        rc, det = _fm(self.proj, 'panel', 'detect', '--no-local', '--json', env={'ANTIGRAVITY_CONVERSATION_ID': 'p-conv'})
+        self.assertEqual(rc, 0, det)
+        members = {m['name']: m for m in json.loads(det)}
+        self.assertEqual(members['subagents']['how'], 'Antigravity')
+        self.assertTrue(members['neon']['ready'])
+        rc, pdir_out = _fm(self.proj, 'panel', 'new', '2026-12-01_render_fix')
+        self.assertEqual(rc, 0, pdir_out)
+        pdir_name = os.path.basename(pdir_out.strip().splitlines()[-1])
+        self.assertRegex(pdir_name, r'^\d{4}-\d{2}-\d{2}_render_fix$')
+        rc, run_out = _fm(self.proj, 'panel', 'run', os.path.join(self.proj, '.foreman', 'panel', pdir_name))
+        self.assertNotEqual(rc, 0)
+        self.assertIn('neon (manual)', run_out)
+
+        # 3. replay --tools on Antigravity transcript
+        tr_rep = _write_transcript(os.path.join(self.base, 'tr_replay.jsonl'), [
+            {'step_index': 0, 'type': 'USER_INPUT', 'source': 'USER_EXPLICIT', 'created_at': '2026-12-14T10:00:00Z',
+             'content': '<USER_REQUEST>\nСначала изучи @README.md перед запуском!\n</USER_REQUEST>'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'created_at': '2026-12-14T10:00:10Z',
+             'tool_calls': [{'name': 'run_command', 'args': {'CommandLine': 'python tool.py --a 1', 'toolSummary': 'Run tool'}}]},
+            {'step_index': 2, 'type': 'CHECKPOINT', 'created_at': '2026-12-14T10:00:20Z', 'content': 'cp'},
+            {'step_index': 3, 'type': 'PLANNER_RESPONSE', 'created_at': '2026-12-14T10:00:30Z',
+             'tool_calls': [{'name': 'read_file', 'args': {'Path': os.path.join(self.proj, 'README.md')}}]},
+        ])
+        rc, rep_out = _fm(self.proj, 'replay', '--tools', tr_rep, '--json')
+        self.assertEqual(rc, 0, rep_out)
+        stats = json.loads(rep_out.strip().splitlines()[-1])
+        self.assertEqual(stats['calls'], 2)
+        self.assertEqual(stats['owner'], 1)
+        self.assertGreaterEqual(stats.get('materials', 0), 1)
+
+        # 4. CLI-fallback antigravity.py with --file UTF-8 and automatic brain transcript pickup
+        brain = os.path.join(self.base, 'brain')
+        tr_fb = _write_transcript(os.path.join(brain, 'cli-fb-1', '.system_generated', 'logs', 'transcript.jsonl'), [
+            {'step_index': 0, 'type': 'PLANNER_RESPONSE', 'created_at': '2026-12-14T10:00:00Z', 'content': 'Готово P-001. Принять?'},
+        ])
+        self.assertTrue(os.path.exists(tr_fb))
+        fb_env = {'ANTIGRAVITY_CONVERSATION_ID': 'cli-fb-1', 'FOREMAN_AGY_BRAIN': brain}
+        self.assertEqual(_agy_cli(self.proj, 'start', env=fb_env).returncode, 0)
+        msg_file = os.path.join(self.base, 'ask.txt')
+        _write_text(msg_file, 'Добавь ещё и «тест» с путём M:\\Test\\файл.')
+        r_p = _agy_cli(self.proj, 'prompt', '--file', msg_file, env=fb_env)
+        self.assertEqual(r_p.returncode, 0, r_p.stderr)
+        self.assertIn('I-0001', r_p.stdout)
+        r_s = _agy_cli(self.proj, 'stop', env=fb_env)
+        self.assertEqual(r_s.returncode, 2, r_s.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

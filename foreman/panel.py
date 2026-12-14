@@ -84,7 +84,8 @@ T = {
                       '--allow-sensitive (пути с именем пользователя — panel.allow_paths: true).'),
            'owner_ok': ('Перед отправкой брифа наружу нужен ответ владельца (panel.ask_each_time): спросите его — кому и зачем — и передайте '
                         'его слова: --owner-ok "<его слова дословно>". {why}'),
-           'none': 'Внешних участников нет или все выключены владельцем (config.json → panel.members). Субагентов Claude запускает сам.',
+           'none': 'Автоматических внешних участников (cli/api) нет или они выключены владельцем (config.json → panel.members). Локальных субагентов (включая Model="pro") ассистент запускает напрямую.',
+           'manual_note': 'участник {n} (manual): автоматический запуск не применяется — после согласования передайте BRIEF.md в его чат и сохраните ответ в answer_{n}.md',
            'disabled': 'участник {n} выключен владельцем (config.json → panel.members → enabled)', 'unknown': 'нет такого участника: {n}',
            'notready': 'участник {n} не готов: {why}', 'cmd_off': 'участник {n} не найден движком (своя команда / адрес) — нужен allow_cmd: true',
            'plain_key': 'участник {n}: ключ по http:// не на этот компьютер — отказ (ключ ушёл бы открытым текстом)',
@@ -108,7 +109,8 @@ T = {
                       '--allow-sensitive (paths with a user name — panel.allow_paths: true).'),
            'owner_ok': ('Sending the brief outside needs the owner\'s answer (panel.ask_each_time): ask him — to whom and why — and pass his '
                         'words: --owner-ok "<his words verbatim>". {why}'),
-           'none': 'No outside members, or the owner switched them all off (config.json → panel.members). Claude starts its own subagents itself.',
+           'none': 'No automated outside members (cli/api), or they are switched off (config.json → panel.members). The assistant launches local subagents (including Model="pro") directly.',
+           'manual_note': 'member {n} (manual): not run automatically — after approval pass BRIEF.md to its chat and save the reply to answer_{n}.md',
            'disabled': 'member {n} is switched off by the owner (config.json → panel.members → enabled)', 'unknown': 'no such member: {n}',
            'notready': 'member {n} is not ready: {why}', 'cmd_off': 'member {n} was not found by the engine (its own command / address) — needs allow_cmd: true',
            'plain_key': 'member {n}: a key over http:// to another machine — refused (the key would travel in clear text)',
@@ -256,8 +258,11 @@ def detect(probe_local=True):
     """→ the members that can be used here. A member the owner has in config.json keeps HIS settings (enabled, model…); one found
     only now is listed switched OFF — nothing new joins the panel without the owner (review M2)"""
     have = {m.get('name'): m for m in (FM.CFG.get('panel') or {}).get('members') or [] if isinstance(m, dict) and m.get('name')}
-    found = [{'name': 'subagents', 'kind': 'subagent', 'label': 'Claude subagents of other models (Opus / Sonnet / Haiku…)',
-              'how': 'Claude Code', 'ready': True, 'enabled': True}]
+    is_agy = bool(os.environ.get('ANTIGRAVITY_AGENT') or os.environ.get('ANTIGRAVITY_CONVERSATION_ID') or os.environ.get('ANTIGRAVITY_TRAJECTORY_ID'))
+    found = [{'name': 'subagents', 'kind': 'subagent',
+              'label': 'Antigravity subagents (invoke_subagent: Model="pro" для сложных случаев/консилиумов; flash/flash_lite для рутины)' if is_agy
+              else 'Claude subagents of other models (Opus / Sonnet / Haiku…)',
+              'how': 'Antigravity' if is_agy else 'Claude Code', 'ready': True, 'enabled': True}]
     for c in CLIS:
         p = _which(c['exe'])
         if p:
@@ -315,7 +320,8 @@ def new_cmd(a):
     topic = ' '.join(x for x in a if not x.startswith('--')).strip()
     if not topic:
         print(tx('topic')); return 1
-    d = os.path.join(FM.HERE, 'panel', f"{dt.date.today().isoformat()}_{slug(topic)}")
+    clean_topic = re.sub(r'^\d{4}-\d{2}-\d{2}[_\-\s]+', '', topic).strip() or topic
+    d = os.path.join(FM.HERE, 'panel', f"{dt.date.today().isoformat()}_{slug(clean_topic)}")
     os.makedirs(d, exist_ok=True)
     for n, tpl in (('BRIEF.md', BRIEF[lang()]), ('DECISION.md', DECISION[lang()])):
         p = os.path.join(d, n)
@@ -385,16 +391,19 @@ def owner_ok(a):
 def members_for(a):
     """→ (members, problems): only the owner's switched-on members; --members picks among THEM (never a switched-off one); a member the
     engine did not find itself runs only with allow_cmd (review M2, S2)"""
-    rows = [m for m in detect(probe_local=False) if m.get('kind') in ('cli', 'api')]
-    by = {m['name']: m for m in rows}
+    all_rows = detect(probe_local=False)
+    by = {m['name']: m for m in all_rows}
+    rows = [m for m in all_rows if m.get('kind') in ('cli', 'api')]
     want = [x.strip() for x in (flag(a, '--members') or '').split(',') if x.strip()]
     problems, out = [], []
     for name in want or [m['name'] for m in rows if m.get('enabled')]:
         m = by.get(name)
-        if not m:
+        if not m or m.get('kind') == 'subagent':
             problems.append(tx('unknown', n=name)); continue
         if not m.get('enabled'):
             problems.append(tx('disabled', n=name)); continue
+        if m.get('kind') == 'manual':
+            problems.append(tx('manual_note', n=name)); continue
         if not m.get('ready'):
             problems.append(tx('notready', n=name, why=m.get('note', ''))); continue
         if not m.get('found') and not FM.CFG.get('allow_cmd'):
@@ -403,6 +412,10 @@ def members_for(a):
                 and urllib.parse.urlparse(m.get('base_url', '')).hostname not in ('127.0.0.1', 'localhost', '::1'):
             problems.append(tx('plain_key', n=name)); continue
         out.append(m)
+    if not out and not want:
+        for m in all_rows:
+            if m.get('kind') == 'manual' and m.get('enabled'):
+                problems.append(tx('manual_note', n=m['name']))
     return out, problems
 
 
@@ -434,8 +447,25 @@ def _kill_tree(p):
             pass
 
 
+def _make_sandbox():
+    """Пустая папка вне проекта для CLI-участников (изоляция M1 + без записи на C: при sandbox_dir)."""
+    base = str(((FM.CFG.get('panel') or {}).get('sandbox_dir') or '')).strip()
+    if base:
+        cand = os.path.abspath(base if os.path.isabs(base) else os.path.join(FM.PROJECT, base))
+        proj = os.path.normcase(os.path.abspath(FM.PROJECT)).rstrip('\\/') + os.sep
+        cand_norm = os.path.normcase(cand).rstrip('\\/') + os.sep
+        drive = os.path.splitdrive(cand)[0]
+        if not cand_norm.startswith(proj) and (not drive or os.path.exists(drive + os.sep)):
+            try:
+                os.makedirs(cand, exist_ok=True)
+                return tempfile.mkdtemp(prefix='foreman_panel_', dir=cand)
+            except OSError:
+                pass
+    return tempfile.mkdtemp(prefix='foreman_panel_')
+
+
 def ask_cli(m, prompt, folder, timeout):
-    sandbox = tempfile.mkdtemp(prefix='foreman_panel_')    # (an empty folder OUTSIDE the project: no project file, no other answer — M1)
+    sandbox = _make_sandbox()    # (an empty folder OUTSIDE the project: no project file, no other answer — M1)
     out = os.path.join(sandbox, 'answer.out')
     try:
         cmd = m['cmd']
@@ -448,6 +478,8 @@ def ask_cli(m, prompt, folder, timeout):
         strip = set(m.get('strip_env') or [])
         env = {k: v for k, v in os.environ.items() if k not in strip}
         env['PYTHONIOENCODING'] = 'utf-8'
+        env['TEMP'] = sandbox
+        env['TMP'] = sandbox
         p = subprocess.Popen([exe] + cmd[1:], stdin=subprocess.PIPE if m.get('stdin') else subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, cwd=sandbox, env=env, **({} if os.name == 'nt' else {'start_new_session': True}))
         try:

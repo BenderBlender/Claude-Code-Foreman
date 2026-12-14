@@ -6,12 +6,12 @@
 
 <p align="center">
   <b>Your project's promises don't get lost.</b><br>
-  The site foreman for Claude Code: it writes down every request you make, word for word,<br>
-  attaches machine checks to it and keeps asking <i>"is it really built?"</i> until the answer is yes.
+  Foreman (<code>antigravity</code> branch) integrates natively with <b>Antigravity</b> via a self-contained project plugin and lifecycle hooks, while staying 100% compatible with Claude Code and Codex on the shared <code>.foreman/</code> registry.<br>
+  It writes down every request verbatim, attaches machine checks, and keeps asking <i>"is it really built?"</i> until the answer is yes.
 </p>
 
 <p align="center">
-  <img alt="For Claude Code" src="https://img.shields.io/badge/for-Claude%20Code-A8361F">
+  <img alt="For Antigravity and Claude Code" src="https://img.shields.io/badge/for-Antigravity%20%26%20Claude%20Code-A8361F">
   <img alt="Python 3.8+" src="https://img.shields.io/badge/python-3.8%2B-2F5370">
   <img alt="Zero dependencies" src="https://img.shields.io/badge/dependencies-0-2F6B2F">
   <img alt="English and Russian" src="https://img.shields.io/badge/lang-EN%20%7C%20RU-6E5A49">
@@ -419,17 +419,19 @@ checker + lessons that must leave a record + a council — we have not found els
 
 ## Install in 2 minutes
 
-**You need:** [Claude Code](https://claude.com/claude-code) and [Python 3.8+](https://www.python.org/downloads/) (on Windows, tick *"Add python.exe to PATH"*).
+**You need:** **Python 3.8+** ([python.org](https://www.python.org/downloads/), tick *"Add python.exe to PATH"* on Windows) and **Antigravity** (or **Claude Code** with `--harness claude` / `both`).
 
-**1. Get Foreman**
+**1. Get the `antigravity` branch**
 
 ```bash
-git clone https://github.com/BenderBlender/Claude-Code-Foreman.git
+git clone -b antigravity https://github.com/BenderBlender/Claude-Code-Foreman.git
 ```
 
-or click **Code → Download ZIP** on this page and unpack it.
+or pick branch `antigravity`, click **Code → Download ZIP**, and unpack it.
 
 **2. Install it into your project**
+
+By default on this branch, the installer sets up the native Antigravity plugin (`.agents/plugins/foreman/`) without touching `.claude/`, `CLAUDE.md`, or your project's root `AGENTS.md`:
 
 <table>
 <tr><th>macOS / Linux</th><th>Windows</th></tr>
@@ -454,7 +456,23 @@ install.bat "C:\path\to\project" --lang en
 </tr>
 </table>
 
-**3. Restart Claude Code in that project** (or open `/hooks` and accept the changes). That's it.
+Installer options:
+- `--harness antigravity|claude|both`: target harness (defaults to `antigravity` on this branch; override with `FOREMAN_HARNESS`; `--harness both` installs both plugins side-by-side sharing `.foreman/`).
+- `--uninstall [--harness antigravity|claude|both] [--purge]`: removes only Foreman files for the selected harness while preserving `.foreman/` data (unless `--purge`).
+
+**3. Restart Antigravity** (or Claude Code if using `--harness claude|both`) — `.agents/plugins/foreman/hooks.json` loads automatically (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`).
+
+<details>
+<summary><b>What changes in Antigravity mode (`.agents/plugins/foreman/`)</b></summary>
+
+- `.foreman/`: engine (`foreman.py`, `recall.py`, `act.py`, `panel.py`, `board.py`, `antigravity.py`) and shared registry data (`promises.jsonl`, `inbox.jsonl`, `rules.jsonl`, `owner.jsonl`, `config.json`).
+- `.agents/plugins/foreman/plugin.json` & `hooks.json`: native camelCase lifecycle hooks (`SessionStart`, `PreInvocation` with step/hash deduplication and `CHECKPOINT` compaction detection, lock-free `PreToolUse` note buffering + immediate `deny`, async `invoke_subagent` contract verification on `PostToolUse`/`Stop`).
+- `.agents/plugins/foreman/rules/AGENTS.md`: compact Antigravity rules kept separate from your root `AGENTS.md` (avoiding the 24 KB cap).
+- `.agents/plugins/foreman/skills/`: `foreman-council`, `foreman-panel`, and `foreman-audit` (project status + blind council judge protocol for `invoke_subagent`).
+- Manual CLI fallback: `python -X utf8 .foreman/antigravity.py start|compact|prompt|stop ...`.
+- Offline replay of Antigravity transcripts: `python -X utf8 .foreman/foreman.py replay --tools <path/to/transcript.jsonl> --show`.
+
+</details>
 
 The installer runs a self-test before it finishes:
 

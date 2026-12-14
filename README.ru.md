@@ -6,8 +6,8 @@
 
 <p align="center">
   <b>Обещания проекта не теряются.</b><br>
-  Прораб для Claude Code записывает каждую вашу просьбу дословно, прикрепляет к ней машинные проверки<br>
-  и спрашивает «а правда построено?», пока ответ не станет «да».
+  Прораб (ветка <code>antigravity</code>) работает с <b>Antigravity</b> через нативный плагин и жизненный цикл хуков, сохраняя полную совместимость с Claude Code и Codex на общем реестре <code>.foreman/</code>.<br>
+  Записывает каждую вашу просьбу дословно, прикрепляет к ней машинные проверки и спрашивает «а правда построено?», пока ответ не станет «да».
 </p>
 
 <p align="center">
@@ -394,15 +394,27 @@ Bash / PowerShell / Edit / Write / Agent. Каждая подсказка при
 
 ## Установка (2 минуты)
 
-Нужны **Claude Code** и **Python 3.8+**: [python.org](https://www.python.org/downloads/), на Windows отметьте «Add python.exe to PATH».
+Нужны **Python 3.8+** ([python.org](https://www.python.org/downloads/), на Windows отметьте «Add python.exe to PATH») и **Antigravity** (или **Claude Code** при `--harness claude` / `both`).
 
-1. Скачайте Прораба: `git clone https://github.com/BenderBlender/Claude-Code-Foreman.git` или **Code → Download ZIP** на этой странице.
-2. Установите в свой проект:
-   - **Windows:** дважды щёлкните `install.bat`, перетащите в окно папку своего проекта и нажмите Enter. Можно и перетащить папку проекта прямо на `install.bat`.
-   - **macOS / Linux:** `./install.sh /путь/к/проекту`
-   
-   Английские сообщения: добавьте `--lang en`.
-3. Перезапустите Claude Code в этом проекте (или откройте `/hooks` и примите изменения).
+1. Скачайте ветку `antigravity`: `git clone -b antigravity https://github.com/BenderBlender/Claude-Code-Foreman.git` (или выберите ветку `antigravity` в **Code → Download ZIP**).
+2. Установите в свой проект (по умолчанию ставится плагин Antigravity `.agents/plugins/foreman/` без изменения `.claude/` и корневых `AGENTS.md`/`CLAUDE.md`):
+   - **Windows:** дважды щёлкните `install.bat`, перетащите в окно папку своего проекта и нажмите Enter (или `python -X utf8 install.py "C:\путь\к\проекту" --harness antigravity --yes`).
+   - **macOS / Linux:** `./install.sh /путь/к/проекту` (или `python3 install.py /путь/к/проекту --harness antigravity --yes`).
+
+   Ключи установщика:
+   - `--harness antigravity|claude|both`: какой харнес настраивать (по умолчанию в этой ветке `antigravity`, можно переопределить `FOREMAN_HARNESS`; `--harness both` ставит оба, позволяя Claude Code, Antigravity и Codex работать с одним `.foreman/` по очереди).
+   - `--lang en`: английские сообщения.
+3. Перезапустите сессию Antigravity (или Claude Code, если ставили `--harness claude|both`) — хуки плагина `.agents/plugins/foreman/hooks.json` подхватятся автоматически.
+
+### Что меняется в проекте в режиме Antigravity (`.agents/plugins/foreman/`)
+
+- `.foreman/` — движок (`foreman.py`, `recall.py`, `act.py`, `panel.py`, `board.py`, `antigravity.py`) и общие данные реестра (`promises.jsonl`, `inbox.jsonl`, `rules.jsonl`, `owner.jsonl`, `config.json`).
+- `.agents/plugins/foreman/` — изолированный плагин проекта:
+  - `plugin.json` и `hooks.json` (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`);
+  - `rules/AGENTS.md` — компактные правила Прораба под Antigravity (не раздувают корневой `AGENTS.md` и не упираются в лимит 24 КБ);
+  - `skills/foreman-council/SKILL.md`, `skills/foreman-panel/SKILL.md`, `skills/foreman-audit/SKILL.md` — навыки консилиумов (`invoke_subagent` с `Model="pro"` / `"flash"`) и аудита/слепого судьи.
+- Ручной fallback вне хуков: `python -X utf8 .foreman/antigravity.py start|compact|prompt|stop ...`.
+- Анализ прошедших сессий Antigravity: `python -X utf8 .foreman/foreman.py replay --tools <путь/к/transcript.jsonl> --show`.
 
 **Что меняется в проекте** (только внутри его папки; единственное исключение — плагин Рыбослоника, см. раздел 2.7):
 

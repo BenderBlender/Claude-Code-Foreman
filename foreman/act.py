@@ -47,10 +47,12 @@ without writing anything — the quietness check."""
 import datetime as dt
 import glob
 import hashlib
+import importlib.util
 import io
 import json
 import os
 import re
+import sys
 
 FM = None                      # (the foreman module — set by setup())
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -257,13 +259,37 @@ def acts(session=None, minutes=None):
     return [r for r in rows if (session is None or r.get('session') == session) and (minutes is None or _age_min(r.get('ts')) <= minutes)]
 
 
+_AGY_MOD = False
+
+
+def _agy():
+    global _AGY_MOD
+    if _AGY_MOD is False:
+        p = os.path.join(HERE, 'antigravity.py')
+        if not os.path.isfile(p):
+            _AGY_MOD = None
+        else:
+            mod = sys.modules.get('foreman_antigravity')
+            if mod is None:
+                spec = importlib.util.spec_from_file_location('foreman_antigravity', p)
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules['foreman_antigravity'] = mod
+                spec.loader.exec_module(mod)
+            _AGY_MOD = mod
+    return _AGY_MOD
+
+
 # ---------------------------------------------------------------- the transcript
 def transcript_of(sid):
-    """the session's transcript by its id: ~/.claude/projects/<the project path, every non-alphanumeric → '-'>/<id>.jsonl"""
+    """the session's transcript by its id: Claude Code (~/.claude/projects/<slug>/<sid>.jsonl), else Antigravity brain transcript"""
     slug = re.sub(r'[^A-Za-z0-9]', '-', FM.PROJECT)
     base = os.environ.get('FOREMAN_TRANSCRIPTS') or os.path.join(os.path.expanduser('~'), '.claude', 'projects')   # (tests point it elsewhere)
     p = os.path.join(base, slug, f'{sid}.jsonl')
-    return p if sid and os.path.exists(p) else None
+    if sid and os.path.exists(p):
+        return p
+    agy = _agy()
+    ap = agy.find_transcript(sid) if agy else ''
+    return ap or None
 
 
 class Upto:
@@ -289,15 +315,26 @@ def tool_uses(rows, since=None, after_compact=False):
     start = 0
     if after_compact:
         for n, e in enumerate(rows):
-            if e.get('isCompactSummary'):
+            if e.get('isCompactSummary') or e.get('type') == 'CHECKPOINT':
                 start = n + 1
     out = []
+    agy = None
     for e in rows[start:]:
-        if e.get('type') != 'assistant' or (since and str(e.get('timestamp') or '') and _cmp_ts(e.get('timestamp'), since) < 0):
+        et = e.get('type')
+        ts = e.get('timestamp') or e.get('created_at')
+        if since and ts and _cmp_ts(ts, since) < 0:
             continue
-        for b in (e.get('message') or {}).get('content') or []:
-            if isinstance(b, dict) and b.get('type') == 'tool_use':
-                out.append((b.get('name') or '', b.get('input') or {}, e.get('timestamp')))
+        if et == 'assistant':
+            for b in (e.get('message') or {}).get('content') or []:
+                if isinstance(b, dict) and b.get('type') == 'tool_use':
+                    out.append((b.get('name') or '', b.get('input') or {}, ts))
+        elif et == 'PLANNER_RESPONSE':
+            agy = agy or _agy()
+            for tc in e.get('tool_calls') or []:
+                if isinstance(tc, dict):
+                    rn, ra = tc.get('name') or '', tc.get('args') or {}
+                    n, inp = agy.norm_tool(rn, ra) if agy else (rn, ra if isinstance(ra, dict) else {})
+                    out.append((n, inp, ts))
     return out
 
 
@@ -1410,16 +1447,17 @@ def _stream(path, since=None, until=None):
     what the replay needs — the owner's text, the assistant's tool calls, the compaction marks; tool results are dropped"""
     lo = dt.datetime.fromisoformat(since) if since else None
     hi = dt.datetime.fromisoformat(until) if until else None
-    out = []
+    out, agy = [], None
     with io.open(path, 'rb') as f:
         for raw in f:
-            if b'"tool_use"' not in raw and b'"type":"user"' not in raw and b'"type": "user"' not in raw:
+            if (b'"tool_use"' not in raw and b'"type":"user"' not in raw and b'"type": "user"' not in raw
+                    and b'"PLANNER_RESPONSE"' not in raw and b'"USER_INPUT"' not in raw and b'"CHECKPOINT"' not in raw):
                 continue
             try:
                 e = json.loads(raw.decode('utf-8', 'replace'))
             except ValueError:
                 continue
-            ts = e.get('timestamp')
+            ts = e.get('timestamp') or e.get('created_at')
             if (lo or hi) and ts:
                 try:
                     t = dt.datetime.fromisoformat(str(ts).replace('Z', '+00:00')).astimezone().replace(tzinfo=None)
@@ -1427,12 +1465,29 @@ def _stream(path, since=None, until=None):
                     continue
                 if (lo and t < lo) or (hi and t > hi):
                     continue
-            c = (e.get('message') or {}).get('content')
-            if e.get('type') == 'assistant':
+            et = e.get('type')
+            if et == 'assistant':
+                c = (e.get('message') or {}).get('content')
                 uses = [b for b in c or [] if isinstance(b, dict) and b.get('type') == 'tool_use']
                 if uses:
                     out.append({'type': 'assistant', 'timestamp': ts, 'message': {'content': uses}})
-            elif e.get('type') == 'user':
+            elif et == 'PLANNER_RESPONSE':
+                agy = agy or _agy()
+                uses = []
+                for tc in e.get('tool_calls') or []:
+                    if isinstance(tc, dict):
+                        rn, ra = tc.get('name') or '', tc.get('args') or {}
+                        n, inp = agy.norm_tool(rn, ra) if agy else (rn, ra if isinstance(ra, dict) else {})
+                        uses.append({'type': 'tool_use', 'name': n, 'input': inp})
+                if uses:
+                    out.append({'type': 'assistant', 'timestamp': ts, 'message': {'content': uses}})
+            elif et == 'CHECKPOINT':
+                out.append({'type': 'user', 'isCompactSummary': True, 'timestamp': ts, 'message': {'content': ''}})
+            elif et == 'USER_INPUT':
+                if not e.get('source') or e.get('source') == 'USER_EXPLICIT':
+                    out.append({'type': 'USER_INPUT', 'source': e.get('source'), 'timestamp': ts, 'content': e.get('content')})
+            elif et == 'user':
+                c = (e.get('message') or {}).get('content')
                 if e.get('isCompactSummary'):
                     out.append({'type': 'user', 'isCompactSummary': True, 'timestamp': ts, 'message': {'content': ''}})
                 elif not (isinstance(c, list) and any(isinstance(b, dict) and b.get('type') == 'tool_result' for b in c)):
@@ -1456,7 +1511,7 @@ def replay_tools(path, a=()):
     globals()['open_materials'] = lambda: [m for m in mats if m.get('state') == 'new']
     try:
         for i, e in enumerate(rows):
-            ts = e.get('timestamp')
+            ts = e.get('timestamp') or e.get('created_at')
             try:
                 CLOCK = dt.datetime.fromisoformat(str(ts).replace('Z', '+00:00')).astimezone().replace(tzinfo=None) if ts else CLOCK
             except ValueError:
@@ -1504,7 +1559,7 @@ def replay_tools(path, a=()):
                         if '--show' in a:
                             what = r.get('rule') or r.get('rules') or (sg if r.get('sig') else '') or r.get('engine') or r.get('material')
                             sc = f" score={r['score']}" if r.get('score') is not None else ''
-                            print(f"  {str(e.get('timestamp', ''))[:19]} {k}: {what}{sc} ← {b.get('name')} "
+                            print(f"  {str(e.get('timestamp') or e.get('created_at') or '')[:19]} {k}: {what}{sc} ← {b.get('name')} "
                                   f"«{str((b.get('input') or {}).get('description') or '')[:70]}» "
                                   f"cmd=«{str((b.get('input') or {}).get('command') or '')[:160]}» q=«{str(r.get('q') or '')[:110]}»")
                     if kind in ('shown', 'beat_rule'):

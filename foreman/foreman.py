@@ -87,7 +87,19 @@ SHORT = re.compile(r'^(да|ок|окей|хорошо|отлично|продо
 # (2.6.3: a side session's FIRST message is the brief its parent session wrote — «Task / Background (from the session that started this
 #  one)»; 12.11 it was filed twice as the owner's ask and as the owner's material, and the parent's stop gate then demanded them)
 AGENT_NOTE = re.compile(r'^(Another Claude session sent a message|\[SYSTEM NOTIFICATION|<task-notification|<agent-message|<cross-session-message'
-                        r'|(Task|Background) \(from the session that started this one\))')
+                        r'|(Task|Background) \(from the session that started this one\)'
+                        r'|\[plan review(?:\s+due)?\]|<SYSTEM_MESSAGE>|The following is a <SYSTEM_MESSAGE>|BROWSER_HOST_FACTS)', re.I)
+_USER_REQ_OPEN = re.compile(r'^\s*<USER_REQUEST>\s*\r?\n?')
+_USER_REQ_CLOSE = re.compile(r'\r?\n?\s*</USER_REQUEST>\s*$')
+_AGY_META = re.compile(r'\s*<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>\s*', re.I)
+
+
+def _strip_prompt(text):
+    t = re.sub(r'<system-reminder[^>]*>[\s\S]*?</system-reminder[^>]*>', '', str(text or '')).strip()
+    t = _AGY_META.sub('', t).strip()
+    if '<USER_REQUEST>' in t or '</USER_REQUEST>' in t:
+        t = _USER_REQ_CLOSE.sub('', _USER_REQ_OPEN.sub('', t))
+    return t.strip()
 
 T = {
     'ru': {'head': 'ПРОРАБ ({when}; реестр .foreman/promises.jsonl): {n} пунктов · по пробам готово {ok} · частично {part} · нет {no}{unk} · ждут вас {wait}',
@@ -149,6 +161,9 @@ T = {
            'reader_opus': ('ПРОРАБ·читатель: задание на чтение агенту {agent} пойдёт на модели «{model}» (дорогая; «inherit» — модель '
                            'главной сессии). Массовое чтение (логи, репозитории, отчёты, код) — model: "sonnet" или "haiku" (консилиум 11.11); '
                            'нужен именно Opus — скажите в задании, почему.'),
+           'reader_agy': ('ПРОРАБ·читатель: задание на чтение субагенту {agent} пойдёт на модели «{model}» (дорогая; «inherit» — модель '
+                          'главной сессии). Для рутины, поиска и массового чтения укажите Model="flash" или "flash_lite"; '
+                          'если нужна именно «{model}» — укажите это в брифе.'),
            'agent_ro_brief': ('ПРОРАБ·контракт: агент {agent} только читает (записи файлов у него нет) — «Файл результата: `{path}`» он '
                               'не выполнит. Дайте задание агенту, который пишет (general-purpose и т. п.), или уберите строку и возьмите '
                               'результат из ответа.'),
@@ -214,6 +229,9 @@ T = {
            'reader_opus': ('FOREMAN·reader: a reading brief to agent {agent} will run on «{model}» (expensive; «inherit» = the main '
                            'session\'s model). Bulk reading (logs, repos, reports, code) — model: "sonnet" or "haiku" (the council of 11.11); '
                            'if Opus is really needed, say why in the brief.'),
+           'reader_agy': ('FOREMAN·reader: a reading brief to subagent {agent} will run on «{model}» (expensive; «inherit» = the main '
+                          'session\'s model). For routine scans, searches, or bulk reading pass Model="flash" or "flash_lite"; '
+                          'if «{model}» is really needed, say why in the brief.'),
            'agent_ro_brief': ('FOREMAN·contract: agent {agent} only reads (it has no file writing) — «Output file: `{path}`» it cannot '
                               'do. Give the brief to an agent that writes (general-purpose …), or drop the line and take the result from '
                               'its answer.'),
@@ -242,10 +260,11 @@ def config():
                     'act_recall': False, 'heartbeat': False, 'attempts': True, 'engines': True, 'advisor': False, 'egm': False,
                     **(c.get('modules') or {})}
     # (2.4: agent types that cannot write a file — the contract only warns for them, never blocks)
-    c['contract'] = {'readonly_types': ['Explore', 'Plan', 'claude-code-guide', 'statusline-setup', 'foreman-judge'],
+    c['contract'] = {'readonly_types': ['Explore', 'Plan', 'claude-code-guide', 'statusline-setup', 'foreman-judge', 'research'],
                      # (2.6.2: a reading brief to a generic agent on an expensive model → a note; the built-ins' own models)
-                     'reader_note': True, 'reader_types': ['general-purpose', 'claude', 'Explore', 'Plan'],
-                     'reader_models': ['haiku', 'sonnet'], 'builtin_models': {'Explore': 'haiku'}, **(c.get('contract') or {})}
+                     'reader_note': True, 'reader_types': ['general-purpose', 'claude', 'Explore', 'Plan', 'self', 'research'],
+                     'reader_models': ['haiku', 'sonnet', 'flash', 'flash_lite'], 'builtin_models': {'Explore': 'haiku'},
+                     **(c.get('contract') or {})}
     # (2.7, module egm: the Elephant-Goldfish Model's reviewers have Read / Grep / Glob only — a brief naming an output file must warn,
     #  never block them; 21.11 on the author's project rule 10 would have held a reviewer once for a file it cannot write. The
     #  synthesizer and the bootstrap orchestrator CAN write — they stay under the contract.)
@@ -863,7 +882,7 @@ def fit(parts, budget):
 def hook_prompt(inp):
     """UserPromptSubmit: an ask → the inbox; a correction → the lesson protocol; the rules that fit the message; the owner's board
     moves. An ordinary message costs 0 characters (dsh-superagent: take as little attention as possible)"""
-    prompt = re.sub(r'<system-reminder[^>]*>[\s\S]*?</system-reminder[^>]*>', '', str(inp.get('prompt') or '')).strip()
+    prompt = _strip_prompt(inp.get('prompt') or '')
     if not prompt or AGENT_NOTE.match(prompt) or '[Subagent hand-back]' in prompt[:400]:
         return
     owner_log(prompt, inp)                                  # (a short «да» counts here: it may be the yes to an «accept?»)
@@ -907,8 +926,10 @@ def owner_log(text, inp=None):
     the last 500 messages (Fable's review 04.11, 1.1 / 1.8)"""
     inp = inp or {}
     rows = jsonl(OWNER)[-499:]
+    # Codex и ручные клиенты передают предыдущую реплику явно, чтобы короткое «да» сохранило связь с пунктом.
+    previous = inp.get('last_assistant_message') or _prev_reply(inp.get('transcript_path'))
     rows.append({'ts': dt.datetime.now().isoformat(timespec='seconds'), 'session_id': str(inp.get('session_id') or ''),
-                 'text': text[:20000], 'prev': _prev_reply(inp.get('transcript_path'))[:300], 'via': 'hook'})
+                 'text': text[:20000], 'prev': previous[:300], 'via': 'hook'})
     write_jsonl(OWNER, rows)
 
 
@@ -931,6 +952,10 @@ def _prev_reply(path, tail=1024 * 1024):
             text = c if isinstance(c, str) else ' '.join(b.get('text') or '' for b in c or [] if isinstance(b, dict) and b.get('type') == 'text')
             if text.strip():
                 return text.strip()
+        elif e.get('type') == 'PLANNER_RESPONSE':
+            c = e.get('content')
+            if isinstance(c, str) and c.strip():
+                return c.strip()
     return ''
 
 
@@ -1208,7 +1233,8 @@ def reader_note(inp):
     m = agent_model(ti)
     if any(x in m for x in c.get('reader_models', [])) or any(x in m for x in ((CFG.get('advisor') or {}).get('models') or ['fable'])):
         return ''                                     # (cheap already; or the advisor — a deliberate, counted call)
-    return L['reader_opus'].format(agent=at, model=m)
+    key = 'reader_agy' if ti.get('_agy_tool') == 'invoke_subagent' else 'reader_opus'
+    return L[key].format(agent=at, model=m)
 
 
 def hook_agent_done(inp):
@@ -1272,8 +1298,14 @@ def rules_export(R=None):
     return n, m, far
 
 
+def _match_rule_path(fa, p):
+    pat = p if _outside(p) else os.path.join(PROJECT, p)
+    pat = os.path.normcase(os.path.abspath(pat)).replace('\\', '/')
+    return fnmatch.fnmatch(fa, pat) or ('/**/' in pat and fnmatch.fnmatch(fa, pat.replace('/**/', '/')))
+
+
 def edit_text(inp):
-    """an active rule whose path OUTSIDE the project matches the edited file — once per session and rule ('' when none)"""
+    """an active rule whose path matches the edited file — once per session and rule (outside only for Claude; all paths for Antigravity)"""
     if not CFG['modules'].get('rules_paths') or inp.get('tool_name') not in (None, 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'):
         return ''
     ti = inp.get('tool_input') or {}
@@ -1282,8 +1314,9 @@ def edit_text(inp):
     if not R:
         return ''
     fa = os.path.normcase(os.path.abspath(f)).replace('\\', '/')
+    all_paths = inp.get('_harness') == 'antigravity'
     hits = [r for r in R.jsonl(R.RULES) if r.get('status') == 'active'
-            and any(_outside(p) and fnmatch.fnmatch(fa, os.path.normcase(os.path.abspath(p)).replace('\\', '/')) for p in _paths(r))]
+            and any((all_paths or _outside(p)) and _match_rule_path(fa, p) for p in _paths(r))]
     if not hits:
         return ''
     sid = str(inp.get('session_id') or '')

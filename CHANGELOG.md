@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.7.1-antigravity — 2026-12-14 · Native Antigravity harness, plugin, and unified transcripts
+
+Dedicated `antigravity` branch adapting Foreman to Antigravity without breaking Claude Code or Codex compatibility on the shared `.foreman/` registry.
+- **Native Antigravity plugin (`.agents/plugins/foreman/`):** `install.py --harness antigravity|claude|both` (default `antigravity` on this branch; `FOREMAN_HARNESS` env override) installs a self-contained project plugin (`plugin.json`, `hooks.json`, `rules/AGENTS.md`, `skills/foreman-council`, `skills/foreman-panel`, `skills/foreman-audit`) without modifying `.claude/`, `CLAUDE.md`, or the project's root `AGENTS.md` (avoiding the 24 KB rule limit). `--uninstall` cleanly removes only Foreman's files for the selected harness.
+- **Native lifecycle hooks (`foreman/antigravity.py hook …`):**
+  - `SessionStart` → startup brief via `injectSteps`;
+  - `PreInvocation` → automatic `hook_prompt` on `lastUserInput` with per-session step/hash deduplication in `.foreman/.agy_state.json`, automatic `CHECKPOINT` compaction recap, and delivery of buffered `PreToolUse`/`PostToolUse` notes;
+  - `PreToolUse` (`run_command|edit_file|write_file|invoke_subagent`) → lock-free `hook_tool` / `act.py` / `rules_paths` / `reader_note` (`flash`/`flash_lite` hints for reading `invoke_subagent`), immediate `deny` or note buffering to `.foreman/.agy_notes.jsonl`;
+  - `PostToolUse` & async `invoke_subagent` contract → tracks expected output files in `.foreman/.agy_subagents.jsonl` without false blocks on async spawn, checks missing/stale artifacts when `Stop` fires with `fullyIdle: true`, and guards against loops via `continuationActive` and `terminationReason == "NO_TOOL_CALL"`.
+  - Preserves full CLI-fallback (`antigravity.py start|compact|prompt|stop`) with automatic transcript discovery.
+- **Unified transcript & tool adapter (`foreman.py`, `recall.py`, `act.py`):** parses Antigravity `USER_INPUT` (`<USER_REQUEST>`), `PLANNER_RESPONSE` (`content` + `tool_calls`), `CHECKPOINT`, and brain transcript paths (`~/.gemini/antigravity*/brain/<id>/.system_generated/logs/transcript.jsonl`), enabling `_prev_reply`, `lesson_gate`, `edit_gate`, `materials.opened`, `heartbeat`, and `replay --tools` on real Antigravity sessions. Strips `<USER_REQUEST>`/`<ADDITIONAL_METADATA>` wrappers and filters `[plan review]`/`<SYSTEM_MESSAGE>`/`BROWSER_HOST_FACTS` system messages.
+- **Recall, Panel, and Contract improvements from real project usage:**
+  - `recall.py`: indexes `.agents/skills/*/SKILL.md`, `.agents/plugins/*/skills/*/SKILL.md`, `AGENTS.md`, `GEMINI.md`; guards `.agents/hooks.json` / `.agents/plugins/foreman/**` / `antigravity.py` in `edit_gate`; follows transitive `replaced_by` chains in `eval_cases()`.
+  - `panel.py`: Antigravity subagent detection (`Model="pro"` / `flash` / `flash_lite`), `manual` member support, configurable external `panel.sandbox_dir` (and `TEMP`/`TMP` isolation), and deduplication of leading `YYYY-MM-DD_` dates in `panel new`.
+  - `foreman.py`: `last_assistant_message` in `owner_log`, in-project `rules_paths` matching for `_harness == 'antigravity'`, and `research`/`self`/`flash`/`flash_lite` support in `contract`.
+- **Tests:** `tests/test_antigravity.py` covering all 5 native hooks, `cmd /c` space-path execution, `.claude/` coexistence, async subagent contracts, `CHECKPOINT`, `lesson_gate`, `edit_gate`, `reader_note`, `advisor_call`, `replay --tools`, `panel`, `recall`, and CLI-fallback; all 9 upstream Claude Code suites green under `FOREMAN_HARNESS=claude`.
+
 ## 2.7.0 — 2026-11-21 · The Elephant-Goldfish Model (EGM) installs with Foreman
 
 The owner, 21.11: «сделай интеграцию прораба и рыбослоника, так что бы при установке прораба ставился и он», then «Ставить всегда».

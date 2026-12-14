@@ -25,6 +25,7 @@ A rule: {"id": "R-003", "when": "<the situation, its SHAPE>", "do": "<the operat
 Standard library only, Python 3.8+."""
 import datetime as dt
 import glob
+import importlib.util
 import io
 import json
 import math
@@ -368,15 +369,27 @@ def file_blocks():
         out.append(Block('memory', f, 'memory/' + os.path.basename(f), t[:6000], frontmatter(t, 'name') + ' ' + desc,
                          'memory/' + os.path.basename(f) + ' — ' + desc[:110]))
     if CFG['lessons'].get('index_skills', True):
-        for f in sorted(glob.glob(os.path.join(ROOT, '.claude', 'skills', '*', 'SKILL.md'))):
-            t = read(f)
-            name = os.path.basename(os.path.dirname(f))
-            out.append(Block('skill', f, 'skill ' + name, t[:6000], name + ' ' + frontmatter(t, 'description'),
-                             f'skill {name} — ' + frontmatter(t, 'description')[:110]))
-    cm = os.path.join(ROOT, 'CLAUDE.md')
-    for i, para in enumerate(re.split(r'\n\s*\n', read(cm))):
-        if len(para.strip()) > 40:
-            out.append(Block('claude', cm, f'CLAUDE.md §{i + 1}', para, para[:160], 'CLAUDE.md: ' + para.strip()[:110]))
+        skill_globs = [
+            os.path.join(ROOT, '.claude', 'skills', '*', 'SKILL.md'),
+            os.path.join(ROOT, '.agents', 'skills', '*', 'SKILL.md'),
+            os.path.join(ROOT, '.agents', 'plugins', '*', 'skills', '*', 'SKILL.md'),
+        ]
+        seen_sk = set()
+        for pat in skill_globs:
+            for f in sorted(glob.glob(pat)):
+                kf = os.path.normcase(os.path.abspath(f))
+                if kf in seen_sk:
+                    continue
+                seen_sk.add(kf)
+                t = read(f)
+                name = os.path.basename(os.path.dirname(f))
+                out.append(Block('skill', f, 'skill ' + name, t[:6000], name + ' ' + frontmatter(t, 'description'),
+                                 f'skill {name} — ' + frontmatter(t, 'description')[:110]))
+    for rname in ('CLAUDE.md', 'AGENTS.md', 'GEMINI.md'):
+        cm = os.path.join(ROOT, rname)
+        for i, para in enumerate(re.split(r'\n\s*\n', read(cm))):
+            if len(para.strip()) > 40:
+                out.append(Block('claude', cm, f'{rname} §{i + 1}', para, para[:160], f'{rname}: ' + para.strip()[:110]))
     return out
 
 
@@ -511,13 +524,42 @@ TEACHING = [re.compile(x) if isinstance(x, str) else x for x in [
 SHORT = re.compile(r'^(да|ок|окей|хорошо|отлично|продолжай|продолжи|yes|ok|okay|go on|continue|thanks|спасибо)[.!]?$', re.I)
 # (2.6.3: a side session's first message — its parent's brief «Task / Background (from the session that started this one)» — is no owner)
 AGENT_NOTE = re.compile(r'^(Another Claude session sent a message|\[SYSTEM NOTIFICATION|<task-notification|<agent-message|<cross-session-message'
-                        r'|(Task|Background) \(from the session that started this one\))')
+                        r'|(Task|Background) \(from the session that started this one\)'
+                        r'|\[plan review(?:\s+due)?\]|<SYSTEM_MESSAGE>|The following is a <SYSTEM_MESSAGE>|BROWSER_HOST_FACTS)', re.I)
 REMINDER = re.compile(r'<system-reminder[^>]*>[\s\S]*?</system-reminder[^>]*>')
+_USER_REQ_OPEN = re.compile(r'^\s*<USER_REQUEST>\s*\r?\n?')
+_USER_REQ_CLOSE = re.compile(r'\r?\n?\s*</USER_REQUEST>\s*$')
+_AGY_META = re.compile(r'\s*<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>\s*', re.I)
+_AGY_MOD = False
+
+
+def _agy():
+    global _AGY_MOD
+    if _AGY_MOD is False:
+        p = os.path.join(HERE, 'antigravity.py')
+        if not os.path.isfile(p):
+            _AGY_MOD = None
+        else:
+            mod = sys.modules.get('foreman_antigravity')
+            if mod is None:
+                spec = importlib.util.spec_from_file_location('foreman_antigravity', p)
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules['foreman_antigravity'] = mod
+                spec.loader.exec_module(mod)
+            _AGY_MOD = mod
+    return _AGY_MOD
+
+
+def _strip_agy(text):
+    t = _AGY_META.sub('', str(text or '')).strip()
+    if '<USER_REQUEST>' in t or '</USER_REQUEST>' in t:
+        t = _USER_REQ_CLOSE.sub('', _USER_REQ_OPEN.sub('', t))
+    return t.strip()
 
 
 def owner_text(text):
-    """the owner's own words: the app's <system-reminder> blocks cut; a subagent's hand-back or a background notice is not the owner"""
-    t = REMINDER.sub('', str(text or '')).strip()
+    """the owner's own words: the app's <system-reminder> and Antigravity wrappers cut; a subagent's hand-back or a background notice is not the owner"""
+    t = REMINDER.sub('', _strip_agy(text)).strip()
     if not t or AGENT_NOTE.match(t) or '[Subagent hand-back]' in t[:400] or re.match(r'^<(local-command|command-name|task-notification)', t):
         return ''
     return t
@@ -553,7 +595,7 @@ def log_cue(cls):
 
 # ---------------------------------------------------------------- the Stop gate: a correction must leave a RECORD
 KNOWLEDGE = re.compile(r'rules\.jsonl|ledger\.md|lexicon\.json|eval\.jsonl|foreman\.py[\'"]? (rule|ledger)|[\\/]memory[\\/][^\\/]+\.md|'
-                       r'SKILL\.md|CLAUDE\.md', re.I)
+                       r'SKILL\.md|CLAUDE\.md|AGENTS\.md|GEMINI\.md', re.I)
 REFUSE = re.compile(r'не поправка:|не правка:|not a correction:', re.I)
 DEFER = re.compile(r'(?:отложено|deferred):\s*(.{10,200})', re.I)   # (a reason of ≥ 10 characters, or it is no deferral)
 # (a shell command counts only when it WRITES: the engine's rule / ledger commands, a redirect, a copy, an in-place edit — review 04.11)
@@ -590,6 +632,11 @@ def read_transcript(path, tail=4 * 1024 * 1024, cap=64 * 1024 * 1024):
 def _said(e):
     """→ the text of a user row that a person or the app typed into the chat ('' for a reminder-only row); None for a tool result,
     the hook's own feedback (isMeta) and the compaction summary — none of them is the owner (review 04.11)"""
+    if e.get('type') == 'USER_INPUT':
+        src = e.get('source')
+        if src and src != 'USER_EXPLICIT':
+            return None
+        return REMINDER.sub('', _strip_agy(e.get('content'))).strip()
     if e.get('type') != 'user' or e.get('isMeta') or e.get('isCompactSummary'):
         return None
     c = _content(e)
@@ -599,6 +646,18 @@ def _said(e):
 
 
 def _content(e):
+    if e.get('type') == 'PLANNER_RESPONSE':
+        out = []
+        txt = e.get('content')
+        if isinstance(txt, str) and txt:
+            out.append({'type': 'text', 'text': txt})
+        agy = _agy()
+        for tc in e.get('tool_calls') or []:
+            if isinstance(tc, dict):
+                rn, ra = tc.get('name') or '', tc.get('args') or {}
+                n, inp = agy.norm_tool(rn, ra) if agy else (rn, ra if isinstance(ra, dict) else {})
+                out.append({'type': 'tool_use', 'name': n, 'input': inp})
+        return out
     c = (e.get('message') or {}).get('content')
     return c if isinstance(c, list) else [{'type': 'text', 'text': c}] if isinstance(c, str) else []
 
@@ -626,7 +685,7 @@ def lesson_gate(transcript_path, last_msg=''):
         t = owner_text(raw)
         if not t:              # (a background notice / a hand-back / a command began THIS turn: the owner's older message was judged
             return ''          #  at the end of its own turn — re-judging it blocked every notification turn, review 04.11)
-        idx, cls, ts = i, classify(t), _ts(ev[i].get('timestamp'))
+        idx, cls, ts = i, classify(t), _ts(ev[i].get('timestamp') or ev[i].get('created_at'))
         break
     if idx < 0 or not (cls['correction'] or (mode == 'all' and cls['teaching'])):
         return ''
@@ -634,7 +693,7 @@ def lesson_gate(transcript_path, last_msg=''):
     # (a project with its own rule book: writing into it counts as a record too — `lessons.record_paths`, regexes)
     extra = [re.compile(x, re.I) for x in CFG['lessons'].get('record_paths') or []]
     for e in ev[idx + 1:]:
-        if e.get('type') != 'assistant':
+        if e.get('type') not in ('assistant', 'PLANNER_RESPONSE'):
             continue
         for b in _content(e):
             if b.get('type') == 'tool_use' and b.get('name') in ('Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell'):
@@ -652,7 +711,7 @@ def lesson_gate(transcript_path, last_msg=''):
         return ''
     d = DEFER.search(last_text)
     if d:                                                   # (a lesson put off WITH a reason: logged once, shown in the brief)
-        key = str(ev[idx].get('timestamp') or cls['text'][:80])
+        key = str(ev[idx].get('timestamp') or ev[idx].get('created_at') or cls['text'][:80])
         if not any(e.get('kind') == 'lesson_deferred' and e.get('key') == key for e in jsonl(EVENTS)):
             append_jsonl(EVENTS, {'ts': dt.datetime.now().isoformat(timespec='seconds'), 'by': 'foreman', 'kind': 'lesson_deferred',
                                   'key': key, 'head': cls['text'][:120], 'why': d.group(1).strip()[:200]})
@@ -705,7 +764,9 @@ def hot_lines():
 
 # ---------------------------------------------------------------- the edit gate (2.1, Fable's review 1.5): who checks the checker
 EDIT_FILE = re.compile(r'(?:^|[\\/\'"\s=])\.foreman[\\/](?:(?:promises|inbox|rules|events|owner|eval)\.jsonl|config\.json|foreman\.py|'
-                       r'recall\.py|board\.py|board\.html|lexicon\.json)|(?:^|[\\/\'"\s=])\.claude[\\/]settings(?:\.local)?\.json', re.I)
+                       r'recall\.py|board\.py|board\.html|lexicon\.json|antigravity\.py)|'
+                       r'(?:^|[\\/\'"\s=])\.claude[\\/]settings(?:\.local)?\.json|'
+                       r'(?:^|[\\/\'"\s=])\.agents[\\/](?:hooks\.json|plugins[\\/]foreman[\\/][^\s\'"&|;>]+)', re.I)
 # (the board's API lives under /fm/api/ — a plain /api/ is every other local server, e.g. a studio's; the kit's installer is known
 #  by its own flags — «install.py» alone is half the world's setup scripts)
 EDIT_SHELL = re.compile(r'foreman\.py[\'"]?[^\n|;&]*--force|foreman\.py[\'"]?\s+board\b|--token-file|/fm/api/|'
@@ -765,11 +826,11 @@ def edit_gate(transcript_path, last_msg=''):
         return ''
     ev = read_transcript(transcript_path)
     start = next((i for i in range(len(ev) - 1, -1, -1) if _said(ev[i]) is not None), -1)
-    key = str(ev[start].get('timestamp') or start) if start >= 0 else ''
+    key = str(ev[start].get('timestamp') or ev[start].get('created_at') or start) if start >= 0 else ''
     guard = [re.compile(x, re.I) for x in CFG['lessons'].get('guard_paths') or []]
     what, last_text = [], ''
     for e in ev[start + 1:]:
-        if e.get('type') != 'assistant':
+        if e.get('type') not in ('assistant', 'PLANNER_RESPONSE'):
             continue
         for b in _content(e):
             if b.get('type') == 'text' and b.get('text'):
@@ -949,10 +1010,19 @@ def eval_cases():
     """the owner's own test set: every rule's situation must find it in the top 3; its not_situation must not bring it into the pack"""
     rows = jsonl(RULES)
     live = [r for r in rows if r.get('status') not in ('dropped', 'replaced')]
+    rep = {r['id']: r['replaced_by'] for r in rows if r.get('status') == 'replaced' and r.get('replaced_by')}
+
+    def _final(rid):
+        seen = set()
+        while rid in rep and rid not in seen:
+            seen.add(rid)
+            rid = rep[rid]
+        return rid
+
     cases = [(r['situation'], r['id'], True) for r in live if r.get('situation')]
     cases += [(r['not_situation'], r['id'], False) for r in live if r.get('not_situation')]
-    cases += [(r['situation'], r['replaced_by'], True) for r in rows if r.get('status') == 'replaced' and r.get('situation')
-              and r.get('replaced_by')]                     # (the situation that made the old rule now tests its successor)
+    cases += [(r['situation'], _final(r['replaced_by']), True) for r in rows if r.get('status') == 'replaced' and r.get('situation')
+              and r.get('replaced_by')]                     # (the situation that made the old rule now tests its active successor)
     cases += [(c['situation'], c.get('expect'), not c.get('forbid')) for c in jsonl(EVAL) if c.get('situation')]
     return cases
 

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Foreman (Прораб) installer — puts Foreman into ANY Claude Code project.
+"""Foreman (Прораб) installer — puts Foreman into Antigravity and/or Claude Code projects.
 
-  python install.py [PROJECT_DIR] [--lang ru|en] [--modules promises,lessons] [--yes]   install (or update — your data is kept)
+  python install.py [PROJECT_DIR] [--harness antigravity|claude|both] [--lang ru|en] [--modules promises,lessons] [--yes]
+                                                                  --harness: antigravity (default on this branch), claude, or both
+                                                                  (env override: FOREMAN_HARNESS); both harnesses share .foreman/
                                                                   --modules: promises (the asks), lessons (the rules, 2.0); both by default
                                                                   2.4: contract (a subagent's output file is checked), rules_paths
                                                                   (rules with paths: .claude/rules + the edit hook) — both on by default;
@@ -9,13 +11,8 @@
                                                                   (act.py, one PreToolUse hook «tool») — on; act_recall, heartbeat —
                                                                   switches, off (the council of 11.11) until the owner names them;
                                                                   2.7: egm — the Elephant-Goldfish Model (EGM, «рыбослоник») is
-                                                                  installed WITH Foreman (the owner, 21.11: «Ставить всегда»): found
-                                                                  → bridged; missing → `claude plugin marketplace add` + `plugin install`
-                                                                  (source --egm-source, default google/elephant-goldfish-model);
-                                                                  a --modules list names EVERY module wanted (the rest are off)
-  python install.py [PROJECT_DIR] --uninstall [--purge] [--yes]   remove the hooks, the agent and the CLAUDE.md section;
-                                                                  --purge also moves .foreman/ aside (.foreman_removed_<time>), never deletes;
-                                                                  the EGM plugin stays (it is Claude Code's, not the project's)
+                                                                  installed WITH Foreman (when Claude CLI is present or --harness claude|both)
+  python install.py [PROJECT_DIR] --uninstall [--harness ...] [--purge] [--yes]
 Windows: double-click install.bat (or drag the project folder onto it). macOS / Linux: ./install.sh
 What it does (nothing outside PROJECT_DIR is touched):
   PROJECT/.foreman/            foreman.py (the engine), config.json, promises.jsonl, inbox.jsonl — your data, kept on update
@@ -52,9 +49,17 @@ TXT = {
                     'Спросите «что у нас по проекту?» — Claude покажет сводку и позовёт агента foreman для подробного отчёта.',
                     'Сложный пункт? Скажите «консилиум по P-…» — Claude сравнит 2–3 варианта и оставит лучший проверенный, а не последний.',
                     'Реестр: .foreman/promises.jsonl · сводка вручную: python .foreman/foreman.py brief'],
+           'next_agy': ['Перезапустите сессию Antigravity в этом проекте — плагин .agents/plugins/foreman/ и хуки (hooks.json) подхватятся автоматически.',
+                        'Пишите просьбы как обычно: PreInvocation и Stop сами фиксируют входящие, уроки и сводку после CHECKPOINT.',
+                        'Спросите «что у нас по проекту?» — ассистент покажет сводку и проверит её по протоколу навыка foreman-audit.',
+                        'Сложный пункт? Скажите «консилиум по P-…» — навык foreman-council сравнит варианты и оставит лучший проверенный.',
+                        'Реестр: .foreman/promises.jsonl · ручной fallback: python -X utf8 .foreman/antigravity.py start'],
            'next_lessons': ['Перезапустите Claude Code в этом проекте (или откройте /hooks и примите изменения) — хуки подхватятся.',
                             'Поправляйте и учите как обычно: ход не закончится, пока урок не записан (правило, журнал, память, навык).',
                             'Правила: python .foreman/foreman.py rule list · поиск: python .foreman/foreman.py recall <слова>'],
+           'next_agy_lessons': ['Перезапустите сессию Antigravity в этом проекте — плагин .agents/plugins/foreman/ подхватит хуки уроков автоматически.',
+                                'Поправляйте и учите как обычно: ход не закончится, пока урок не записан (правило, журнал, память, навык).',
+                                'Правила: python -X utf8 .foreman/foreman.py rule list · поиск: python -X utf8 .foreman/foreman.py recall <слова>'],
            'kept_own': 'Оставлен ваш файл (он отличается от копии набора): {p}',
            'panel_found': 'Консилиум моделей (2.2): на важные решения Claude может собирать мнения нескольких нейросетей — тех, что у вас есть. Найдено:',
            'panel_none': '  внешних нейросетей не найдено (Codex / Gemini / Qwen CLI, ключи OPENAI_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY…, Ollama, LM Studio); субагенты Claude других моделей есть всегда',
@@ -62,6 +67,9 @@ TXT = {
            'contract_rule': ('{n}. **Задание субагенту — с файлом результата.** Бриф агенту, который должен что-то записать, кончается строкой '
                              '«Файл результата: `путь`». Прораб проверит файл, когда агент остановится: нет файла → агент продолжит и запишет; '
                              'если так и не записал — вам скажут «этап НЕ сделан»: продолжите ТОГО ЖЕ агента (SendMessage), не запускайте нового.'),
+           'agy_contract_rule': ('{n}. **Задание субагенту — с файлом результата.** Бриф агенту (`invoke_subagent`), который должен что-то записать, '
+                                 'кончается строкой «Файл результата: `путь`». Прораб проверит файл к завершению хода (`fullyIdle`): если файла '
+                                 'нет — вам скажут «этап НЕ сделан»: продолжите ТОГО ЖЕ субагента (`send_message`), не запускайте нового.'),
            'act_rule': ('{n}. **Знание в момент действия (2.5).** Перед действием Прораб может показать раздел разбора '
                         'движка, «попытка N» или (если владелец включил) горячее правило к нему — это знание, сверься с ним. Материалы владельца («сначала изучи …» + ссылки) — СНАЧАЛА '
                         'источники, разбор в файл (что взято, что не прочитано) → `foreman.py material read M-… --study <файл>`; откладывание '
@@ -97,6 +105,9 @@ TXT = {
            'selftest_ok': 'Самопроверка: контроль сработал (подставные пробы провалились), хук сводки отвечает.',
            'selftest_bad': 'ВНИМАНИЕ: самопроверка не прошла — пришлите вывод выше разработчику.',
            'backup': 'Копия прежних настроек: {p}', 'un_done': 'Прораб убран (хуки, агенты, навык консилиума, раздел CLAUDE.md).',
+           'un_done_agy': 'Прораб для Antigravity убран (плагин .agents/plugins/foreman/).',
+           'un_done_both': 'Прораб убран (Antigravity-плагин и файлы Claude Code).',
+           'bad_harness': 'Неизвестный --harness «{h}» (допустимо: antigravity, claude, both).',
            'un_kept': 'Ваши данные остались в .foreman/ (удалить: --purge — папка будет отложена в сторону, не стёрта).',
            'purged': 'Папка .foreman отложена: {p}', 'yes': ('д', 'да', 'y', 'yes'),
            'bad_settings': 'Не читается {p} ({err}). Поправьте файл (или переименуйте его) и запустите установку снова — ничего не изменено.',
@@ -109,9 +120,17 @@ TXT = {
                     'Ask "what is the project status?" — Claude shows the brief and calls the foreman agent for a full report.',
                     'A hard item? Say "council on P-…" — Claude compares 2–3 versions and keeps the best verified one, not the latest.',
                     'Registry: .foreman/promises.jsonl · brief by hand: python .foreman/foreman.py brief'],
+           'next_agy': ['Restart the Antigravity session in this project — the .agents/plugins/foreman/ plugin and hooks.json will load automatically.',
+                        'Ask for things as usual: PreInvocation and Stop automatically capture inbox asks, lessons, and CHECKPOINT briefs.',
+                        'Ask "what is the project status?" — follow the foreman-audit skill protocol for a reality-checked summary.',
+                        'A hard item? Say "council on P-…" — the foreman-council skill compares options and keeps the best verified one.',
+                        'Registry: .foreman/promises.jsonl · manual fallback: python -X utf8 .foreman/antigravity.py start'],
            'next_lessons': ['Restart Claude Code in this project (or open /hooks and accept the changes) — the hooks will load.',
                             'Correct and teach as usual: the turn does not end until the lesson is recorded (a rule, the ledger, memory, a skill).',
                             'Rules: python .foreman/foreman.py rule list · search: python .foreman/foreman.py recall <words>'],
+           'next_agy_lessons': ['Restart the Antigravity session in this project — the .agents/plugins/foreman/ plugin will load the lesson hooks automatically.',
+                                'Correct and teach as usual: the turn does not end until the lesson is recorded (a rule, the ledger, memory, a skill).',
+                                'Rules: python -X utf8 .foreman/foreman.py rule list · search: python -X utf8 .foreman/foreman.py recall <words>'],
            'kept_own': 'Your own file is kept (it differs from the kit copy): {p}',
            'panel_found': 'Model panel (2.2): for important decisions Claude can gather the opinions of several AI models — the ones you have. Found:',
            'panel_none': '  no outside models found (Codex / Gemini / Qwen CLI, keys OPENAI_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY…, Ollama, LM Studio); Claude\'s own subagents of other models are always there',
@@ -119,6 +138,9 @@ TXT = {
            'contract_rule': ('{n}. **A brief to a subagent names its output file.** A brief for an agent that must write something ends with '
                              '«Output file: `path`». Foreman checks the file when the agent stops: missing → the agent goes on and writes it; '
                              'still missing → you are told «the phase is NOT done»: resume THE SAME agent (SendMessage), do not spawn a new one.'),
+           'agy_contract_rule': ('{n}. **A brief to a subagent names its output file.** A brief for `invoke_subagent` that must write something ends with '
+                                 '«Output file: `path`». Foreman checks the file before turn end (`fullyIdle`): if missing, you are told '
+                                 '«the phase is NOT done»: resume THE SAME subagent (`send_message`), do not spawn a new one.'),
            'act_rule': ('{n}. **Knowledge at the moment of action (2.5).** Before an action Foreman may show an engine\'s notes, '
                         '«attempt N» or (if the owner switched it on) a hot rule for it — that is knowledge, check against it. The owner\'s materials («study … first» + links) — the sources '
                         'FIRST, notes in a file (what was taken, what was not read) → `foreman.py material read M-… --study <file>`; a delay '
@@ -156,6 +178,9 @@ TXT = {
            'selftest_ok': 'Self-test: the control worked (the fake probes failed), the session hook answers.',
            'selftest_bad': 'WARNING: the self-test failed — send the output above to the developer.',
            'backup': 'Previous settings backed up: {p}', 'un_done': 'Foreman removed (hooks, agents, the council skill, CLAUDE.md section).',
+           'un_done_agy': 'Foreman for Antigravity removed (.agents/plugins/foreman/ plugin).',
+           'un_done_both': 'Foreman removed (Antigravity plugin and Claude Code files).',
+           'bad_harness': 'Unknown --harness "{h}" (allowed: antigravity, claude, both).',
            'un_kept': 'Your data stays in .foreman/ (to remove: --purge — the folder is moved aside, not erased).',
            'purged': 'The .foreman folder moved aside: {p}', 'yes': ('y', 'yes', 'д', 'да'),
            'bad_settings': 'Cannot read {p} ({err}). Fix (or rename) the file and run the installer again — nothing was changed.',
@@ -170,7 +195,7 @@ SPLASH = r"""
      .-'  ___  '-.        ║   a project's promises don't get lost ║
     /    [ ✓ ]    \       ╚═══════════════════════════════════════╝
    |   [ ✓ ][   ]  |
-    \____[   ]____/      для Claude Code · for Claude Code
+    \____[   ]____/      для Antigravity и Claude Code · for Antigravity & Claude Code
 """
 
 
@@ -433,6 +458,96 @@ def mark_legacy(fdir):
 KIT_FILES = [('agent_foreman.md', 'agents/foreman.md', 'promises'), ('agent_judge.md', 'agents/foreman-judge.md', 'promises'),
              ('skill_council.md', 'skills/foreman-council/SKILL.md', 'promises'),
              ('skill_panel.md', 'skills/foreman-panel/SKILL.md', 'panel')]   # (kit file → its place under .claude/ → the module it needs)
+AGY_KIT_FILES = [
+    ('agy_skill_council.md', 'skills/foreman-council/SKILL.md', 'promises'),
+    ('agy_skill_panel.md', 'skills/foreman-panel/SKILL.md', 'panel'),
+    ('agy_skill_audit.md', 'skills/foreman-audit/SKILL.md', 'promises'),
+]
+AGY_RULE_MARK = '<!-- generated by Foreman -->'
+AGY_TOOL_MATCH = 'run_command|edit_file|write_file|invoke_subagent'
+
+
+def _agy_hook_cmd(proj, ev):
+    if os.name == 'nt':
+        py = sys.executable
+        agy = os.path.join(proj, '.foreman', 'antigravity.py')
+        return f'call "{py}" -X utf8 "{agy}" hook {ev}'
+    py = sys.executable.replace('\\', '/')
+    agy = os.path.join(proj, '.foreman', 'antigravity.py').replace('\\', '/')
+    return f'"{py}" -X utf8 "{agy}" hook {ev}'
+
+
+def agy_hooks_block(proj, promises=True, contract=True, rules_paths=True, act=True):
+    """Native Antigravity hooks.json structure (flat for SessionStart/PreInvocation/Stop; grouped for PreToolUse/PostToolUse)."""
+    spec = {
+        'SessionStart': [{'type': 'command', 'command': _agy_hook_cmd(proj, 'SessionStart'), 'timeout': 30}],
+        'PreInvocation': [{'type': 'command', 'command': _agy_hook_cmd(proj, 'PreInvocation'), 'timeout': 10}],
+        'Stop': [{'type': 'command', 'command': _agy_hook_cmd(proj, 'Stop'), 'timeout': 10}],
+    }
+    if act or rules_paths or contract:
+        spec['PreToolUse'] = [{
+            'matcher': AGY_TOOL_MATCH,
+            'hooks': [{'type': 'command', 'command': _agy_hook_cmd(proj, 'PreToolUse'), 'timeout': 10}],
+        }]
+    if contract:
+        spec['PostToolUse'] = [{
+            'matcher': 'invoke_subagent',
+            'hooks': [{'type': 'command', 'command': _agy_hook_cmd(proj, 'PostToolUse'), 'timeout': 10}],
+        }]
+    return spec
+
+
+def _agy_rules_text(lang, promises=True, hint='', panel=False, contract=False, act=False, egm_dir=''):
+    sec = io.open(os.path.join(KIT, 'foreman', f'agy_rules.{lang}.md'), encoding='utf-8').read().strip()
+    if not promises:
+        head, _, rest = sec.partition('\n')
+        keep = [l for l in rest.splitlines() if l[:3] in ('8. ', '9. ')]
+        note = ('Прораб здесь ведёт только УРОКИ (модуль lessons): правила владельца в `.foreman/rules.jsonl`.' if lang == 'ru' else
+                "Foreman runs only LESSONS here (module lessons): the owner's rules in `.foreman/rules.jsonl`.")
+        sec = head + '\n\n' + (TXT[lang]['own_note'] if hint else note) + '\n\n' + '\n'.join(keep)
+    if hint:
+        sec = '\n'.join(TXT[lang]['own_8'].format(hint=hint) if l[:3] == '8. ' else TXT[lang]['own_9'].format(hint=hint)
+                        if l[:3] == '9. ' else l for l in sec.splitlines())
+    if panel:
+        sec += '\n' + TXT[lang]['panel_rule']
+    if contract:
+        sec += '\n' + TXT[lang]['agy_contract_rule'].format(n=11 if panel else 10)
+    if act:
+        sec += '\n' + TXT[lang]['act_rule'].format(n=10 + bool(panel) + bool(contract))
+    if egm_dir:
+        sec += '\n' + TXT[lang]['egm_rule'].format(n=10 + bool(panel) + bool(contract) + bool(act), dir=egm_dir)
+    return AGY_RULE_MARK + '\n' + sec + '\n'
+
+
+def _backup_if_diff(dst, new_bytes, bdir):
+    if os.path.exists(dst) and io.open(dst, 'rb').read() != new_bytes:
+        os.makedirs(bdir, exist_ok=True)
+        shutil.copy2(dst, os.path.join(bdir, 'agy_' + os.path.basename(os.path.dirname(dst)) + '__' + os.path.basename(dst)))
+
+
+def agy_plugin_install(proj, lang, cfg, bdir, promises=True, panel=False, contract=False, act=False, rules_paths=True, egm_dir=''):
+    pdir = os.path.join(proj, '.agents', 'plugins', 'foreman')
+    os.makedirs(pdir, exist_ok=True)
+    pj = os.path.join(pdir, 'plugin.json')
+    write_json(pj, {'name': 'foreman', 'repository': 'https://github.com/BenderBlender/Claude-Code-Foreman'})
+    hp = os.path.join(pdir, 'hooks.json')
+    hooks_doc = read_json(hp, {}) if os.path.exists(hp) else {}
+    if not isinstance(hooks_doc, dict):
+        hooks_doc = {}
+    hooks_doc['foreman'] = agy_hooks_block(proj, promises=promises, contract=contract, rules_paths=rules_paths, act=act)
+    _backup_if_diff(hp, (json.dumps(hooks_doc, ensure_ascii=False, indent=2) + '\n').encode('utf-8'), bdir)
+    write_json(hp, hooks_doc)
+    rules_dst = os.path.join(pdir, 'rules', 'AGENTS.md')
+    os.makedirs(os.path.dirname(rules_dst), exist_ok=True)
+    rules_body = _agy_rules_text(lang, promises=promises, hint=str((cfg.get('lessons') or {}).get('record_hint') or '')[:160],
+                                 panel=panel, contract=contract, act=act, egm_dir=egm_dir)
+    _backup_if_diff(rules_dst, rules_body.encode('utf-8'), bdir)
+    io.open(rules_dst, 'w', encoding='utf-8', newline='\n').write(rules_body)
+    for src, dst, mod in AGY_KIT_FILES:
+        if cfg['modules'].get(mod):
+            full = os.path.join(pdir, dst)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            put(os.path.join(KIT, 'foreman', src), full, bdir)
 
 
 def panel_offer(proj, fdir, cfg, yes_all, modules):
@@ -472,13 +587,16 @@ def put(src, dst, bdir):
     shutil.copy2(src, dst)
 
 
-def install(proj, lang, yes_all, modules=None, egm_source=''):
+def install(proj, lang, yes_all, modules=None, egm_source='', harness='antigravity'):
     if not ask(L['confirm'].format(p=proj), yes_all):
         out(L['cancel']); return 1
     fdir = os.path.join(proj, '.foreman')
     os.makedirs(fdir, exist_ok=True)
     bdir = os.path.join(fdir, 'backup', stamp())
-    for n in ('foreman.py', 'recall.py', 'act.py', 'board.py', 'board.html', 'panel.py', 'lexicon.json'):
+    core_files = ['foreman.py', 'recall.py', 'act.py', 'board.py', 'board.html', 'panel.py', 'lexicon.json']
+    if harness in ('antigravity', 'both'):
+        core_files.append('antigravity.py')
+    for n in core_files:
         if n != 'lexicon.json' or not os.path.exists(os.path.join(fdir, n)):     # (the owner's own words stay in his lexicon)
             put(os.path.join(KIT, 'foreman', n), os.path.join(fdir, n), bdir)
     cfg = read_json(os.path.join(fdir, 'config.json'), {})
@@ -506,9 +624,15 @@ def install(proj, lang, yes_all, modules=None, egm_source=''):
                       'record_paths': [], 'record_hint': '', 'confirm_days': 60, 'memory_dir': 'auto', 'index_skills': True, **(cfg.get('lessons') or {})}
     write_json(os.path.join(fdir, 'config.json'), cfg)
     panel_offer(proj, fdir, cfg, yes_all, modules)
-    egm_new = egm_setup(cfg) if cfg['modules'].get('egm') else []
     if not cfg['modules'].get('egm'):
         cfg['egm']['status'] = 'off'
+        egm_new = []
+    elif harness == 'antigravity' and not claude_cli():
+        if cfg['egm'].get('status') not in EGM_OK:
+            cfg['egm']['status'] = 'skipped'
+        egm_new = list(cfg['egm'].get('rules') or [])
+    else:
+        egm_new = egm_setup(cfg)
     cfg['egm']['rules'] = egm_new
     write_json(os.path.join(fdir, 'config.json'), cfg)
     for n in ('promises.jsonl', 'inbox.jsonl', 'rules.jsonl', 'eval.jsonl', 'events.jsonl', 'owner.jsonl'):
@@ -521,94 +645,175 @@ def install(proj, lang, yes_all, modules=None, egm_source=''):
             f'#!/bin/sh\ncd "$(dirname "$0")/.." && exec "{sys.executable}" .foreman/foreman.py board\n')
     if not os.path.exists(os.path.join(fdir, 'ledger.md')):
         io.open(os.path.join(fdir, 'ledger.md'), 'w', encoding='utf-8').write('# Ledger — kept | revised | dropped -> what -> evidence\n\n')
-    for src, dst, mod in KIT_FILES:                        # (lessons only: the promise-side agents and skill are not ours to write)
-        if cfg['modules'].get(mod):
-            dst = os.path.join(proj, '.claude', dst)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            put(os.path.join(KIT, 'foreman', src), dst, bdir)
+    act = any(cfg['modules'].get(m, True) for m in ACT_MODULES)
+    egm_dir = cfg['egm']['artifact_dir'] if cfg['egm'].get('status') in EGM_OK else ''
+    if harness in ('claude', 'both'):
+        for src, dst, mod in KIT_FILES:                    # (lessons only: the promise-side agents and skill are not ours to write)
+            if cfg['modules'].get(mod):
+                dst = os.path.join(proj, '.claude', dst)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                put(os.path.join(KIT, 'foreman', src), dst, bdir)
+        sp = os.path.join(proj, '.claude', 'settings.local.json')
+        if os.path.exists(sp):
+            try:                                            # (review 04.11: an unreadable file was silently replaced)
+                json.load(io.open(sp, encoding='utf-8'))
+            except ValueError as e:
+                out(L['bad_settings'].format(p=sp, err=e)); return 1
+            os.makedirs(os.path.join(fdir, 'backup'), exist_ok=True)
+            bk = os.path.join(fdir, 'backup', f'settings.local.json.{stamp()}')
+            shutil.copy2(sp, bk)
+            out(L['backup'].format(p=bk))
+        settings = strip_ours(read_json(sp, {}))
+        hooks = settings.setdefault('hooks', {})
+        for ev, groups in hooks_block(proj, cfg['modules'].get('promises', True), cfg['modules'].get('contract', True),
+                                      cfg['modules'].get('rules_paths', True), act).items():
+            hooks.setdefault(ev, []).extend(groups)
+        set_read_rules(settings, egm_old, egm_new)
+        write_json(sp, settings)
+        if cfg['modules'].get('rules_paths', True) and cfg['modules'].get('lessons', True):   # (the active rules with paths → .claude/rules)
+            subprocess.run([sys.executable, os.path.join(fdir, 'foreman.py'), 'rules', 'export'], capture_output=True)
+        claude_section(proj, lang, promises=cfg['modules'].get('promises', True), hint=str(cfg['lessons'].get('record_hint') or '')[:160],
+                       panel=cfg['modules'].get('panel', False), contract=cfg['modules'].get('contract', True), act=act,
+                       egm_dir=egm_dir)
+    if harness in ('antigravity', 'both'):
+        agy_plugin_install(proj, lang, cfg, bdir, promises=cfg['modules'].get('promises', True),
+                           panel=cfg['modules'].get('panel', False), contract=cfg['modules'].get('contract', True),
+                           act=act, rules_paths=cfg['modules'].get('rules_paths', True), egm_dir=egm_dir)
     if os.path.isdir(bdir):
         out(L['backup'].format(p=bdir))
-    sp = os.path.join(proj, '.claude', 'settings.local.json')
-    if os.path.exists(sp):
-        try:                                                # (review 04.11: an unreadable file was silently replaced)
-            json.load(io.open(sp, encoding='utf-8'))
-        except ValueError as e:
-            out(L['bad_settings'].format(p=sp, err=e)); return 1
-        os.makedirs(os.path.join(fdir, 'backup'), exist_ok=True)
-        bk = os.path.join(fdir, 'backup', f'settings.local.json.{stamp()}')
-        shutil.copy2(sp, bk)
-        out(L['backup'].format(p=bk))
-    settings = strip_ours(read_json(sp, {}))
-    hooks = settings.setdefault('hooks', {})
-    act = any(cfg['modules'].get(m, True) for m in ACT_MODULES)
-    for ev, groups in hooks_block(proj, cfg['modules'].get('promises', True), cfg['modules'].get('contract', True),
-                                  cfg['modules'].get('rules_paths', True), act).items():
-        hooks.setdefault(ev, []).extend(groups)
-    set_read_rules(settings, egm_old, egm_new)
-    write_json(sp, settings)
-    if cfg['modules'].get('rules_paths', True) and cfg['modules'].get('lessons', True):   # (the active rules with paths → .claude/rules)
-        subprocess.run([sys.executable, os.path.join(fdir, 'foreman.py'), 'rules', 'export'], capture_output=True)
-    claude_section(proj, lang, promises=cfg['modules'].get('promises', True), hint=str(cfg['lessons'].get('record_hint') or '')[:160],
-                   panel=cfg['modules'].get('panel', False), contract=cfg['modules'].get('contract', True), act=act,
-                   egm_dir=cfg['egm']['artifact_dir'] if cfg['egm'].get('status') in EGM_OK else '')
     out(L['done'])
     promises = cfg['modules'].get('promises', True)
-    ok = selftest(proj, promises)
+    ok = selftest(proj, promises, harness=harness)
     out(L['selftest_ok'] if ok else L['selftest_bad'])
-    for line in L['next'] if promises else L['next_lessons']:
-        out('  • ' + line)
+    if harness in ('antigravity', 'both'):
+        for line in L['next_agy'] if promises else L['next_agy_lessons']:
+            out('  • ' + line)
+    if harness in ('claude', 'both'):
+        for line in L['next'] if promises else L['next_lessons']:
+            out('  • ' + line)
     return 0 if ok else 2
 
 
-def selftest(proj, promises=True):
+def selftest(proj, promises=True, harness='antigravity'):
     fm = os.path.join(proj, '.foreman', 'foreman.py')
     run = lambda *a, inp=None: subprocess.run([sys.executable, fm, *a], input=inp, capture_output=True, text=True, encoding='utf-8',
                                               errors='replace')
     a = run('selftest')
-    b = run('hook', 'session', inp='{"source": "startup"}')
-    try:
-        ctx = json.loads(b.stdout)['hookSpecificOutput']['additionalContext']
-    except (ValueError, KeyError, TypeError):
-        ctx = ''
-    if promises:
-        good = a.returncode == 0 and bool(ctx)
-    else:                                                   # (lessons only: a quiet session is right; the recall must answer)
-        c = run('recall', 'test')
-        good = a.returncode == 0 and b.returncode == 0 and c.returncode == 0
-        b = c if b.returncode == 0 else b
+    good = a.returncode == 0
+    bad_out = []
     if not good:
-        out(a.stdout + a.stderr + b.stdout + b.stderr)
+        bad_out.append(a.stdout + a.stderr)
+    if harness in ('claude', 'both'):
+        b = run('hook', 'session', inp='{"source": "startup"}')
+        try:
+            ctx = json.loads(b.stdout)['hookSpecificOutput']['additionalContext']
+        except (ValueError, KeyError, TypeError):
+            ctx = ''
+        if promises:
+            ok_c = b.returncode == 0 and bool(ctx)
+        else:                                                   # (lessons only: a quiet session is right; the recall must answer)
+            c = run('recall', 'test')
+            ok_c = b.returncode == 0 and c.returncode == 0
+            if not ok_c:
+                bad_out.append(c.stdout + c.stderr)
+        if not ok_c:
+            good = False
+            bad_out.append(b.stdout + b.stderr)
+    if harness in ('antigravity', 'both'):
+        pdir = os.path.join(proj, '.agents', 'plugins', 'foreman')
+        pj = read_json(os.path.join(pdir, 'plugin.json'), None)
+        hj = read_json(os.path.join(pdir, 'hooks.json'), None)
+        ok_files = isinstance(pj, dict) and pj.get('name') == 'foreman' and isinstance(hj, dict) and 'foreman' in hj
+        agy = os.path.join(proj, '.foreman', 'antigravity.py')
+        ag = subprocess.run([sys.executable, '-X', 'utf8', agy, 'hook', 'SessionStart'],
+                            input=json.dumps({'conversationId': 'selftest', 'cwd': proj}),
+                            capture_output=True, text=True, encoding='utf-8', errors='replace')
+        try:
+            ag_res = json.loads(ag.stdout)
+        except ValueError:
+            ag_res = None
+        ok_ag = ok_files and ag.returncode == 0 and isinstance(ag_res, dict)
+        if promises:
+            ok_ag = ok_ag and bool((ag_res or {}).get('injectSteps'))
+        else:
+            c = run('recall', 'test')
+            ok_ag = ok_ag and c.returncode == 0
+            if c.returncode != 0:
+                bad_out.append(c.stdout + c.stderr)
+        if not ok_ag:
+            good = False
+            bad_out.append(ag.stdout + ag.stderr)
+    if not good:
+        out('\n'.join(bad_out))
     return good
 
 
-def uninstall(proj, purge, yes_all):
+def uninstall(proj, purge, yes_all, harness='antigravity'):
     if not ask(L['confirm_un'].format(p=proj), yes_all):
         out(L['cancel']); return 1
-    sp = os.path.join(proj, '.claude', 'settings.local.json')
     egm = read_json(os.path.join(proj, '.foreman', 'config.json'), {}).get('egm') or {}
-    if os.path.exists(sp):                                  # (2.7: the EGM read rules WE wrote go too; the plugin itself stays)
-        write_json(sp, set_read_rules(strip_ours(read_json(sp, {})), list(egm.get('rules') or []), []))
-    skill = os.path.join(proj, '.claude', 'skills', 'foreman-council')
-    for src, dst, _ in KIT_FILES:
-        dst = os.path.join(proj, '.claude', dst)
-        if os.path.exists(dst):                           # (only the kit's own unchanged copy goes; an adapted one is the owner's)
-            if io.open(dst, 'rb').read() == io.open(os.path.join(KIT, 'foreman', src), 'rb').read():
-                os.remove(dst)
-            else:
-                out(L['kept_own'].format(p=dst))
-    for d in (skill, os.path.join(proj, '.claude', 'skills', 'foreman-panel'), os.path.dirname(skill), os.path.join(proj, '.claude', 'agents')):
-        if os.path.isdir(d) and not os.listdir(d):
-            os.rmdir(d)
-    rd = os.path.join(proj, '.claude', 'rules')               # (2.4: only the rules Foreman generated — marked in the file)
-    for name in (os.listdir(rd) if os.path.isdir(rd) else []):
-        p = os.path.join(rd, name)
-        if name.startswith('foreman-') and name.endswith('.md') and '<!-- generated by Foreman' in io.open(p, encoding='utf-8', errors='replace').read():
-            os.remove(p)
-    if os.path.isdir(rd) and not os.listdir(rd):
-        os.rmdir(rd)
-    claude_section(proj, 'ru', remove=True)
-    out(L['un_done'])
-    if egm.get('status') in EGM_OK:
+    if harness in ('claude', 'both'):
+        sp = os.path.join(proj, '.claude', 'settings.local.json')
+        if os.path.exists(sp):                                  # (2.7: the EGM read rules WE wrote go too; the plugin itself stays)
+            write_json(sp, set_read_rules(strip_ours(read_json(sp, {})), list(egm.get('rules') or []), []))
+        skill = os.path.join(proj, '.claude', 'skills', 'foreman-council')
+        for src, dst, _ in KIT_FILES:
+            dst = os.path.join(proj, '.claude', dst)
+            if os.path.exists(dst):                           # (only the kit's own unchanged copy goes; an adapted one is the owner's)
+                if io.open(dst, 'rb').read() == io.open(os.path.join(KIT, 'foreman', src), 'rb').read():
+                    os.remove(dst)
+                else:
+                    out(L['kept_own'].format(p=dst))
+        for d in (skill, os.path.join(proj, '.claude', 'skills', 'foreman-panel'), os.path.dirname(skill), os.path.join(proj, '.claude', 'agents')):
+            if os.path.isdir(d) and not os.listdir(d):
+                os.rmdir(d)
+        rd = os.path.join(proj, '.claude', 'rules')               # (2.4: only the rules Foreman generated — marked in the file)
+        for name in (os.listdir(rd) if os.path.isdir(rd) else []):
+            p = os.path.join(rd, name)
+            if name.startswith('foreman-') and name.endswith('.md') and '<!-- generated by Foreman' in io.open(p, encoding='utf-8', errors='replace').read():
+                os.remove(p)
+        if os.path.isdir(rd) and not os.listdir(rd):
+            os.rmdir(rd)
+        claude_section(proj, 'ru', remove=True)
+    if harness in ('antigravity', 'both'):
+        pdir = os.path.join(proj, '.agents', 'plugins', 'foreman')
+        hp = os.path.join(pdir, 'hooks.json')
+        if os.path.exists(hp):
+            hd = read_json(hp, {})
+            if isinstance(hd, dict) and 'foreman' in hd:
+                hd.pop('foreman', None)
+                if hd:
+                    write_json(hp, hd)
+                else:
+                    os.remove(hp)
+            elif not hd:
+                os.remove(hp)
+        pj = os.path.join(pdir, 'plugin.json')
+        if os.path.exists(pj) and (read_json(pj, {}) or {}).get('name') == 'foreman':
+            os.remove(pj)
+        rp = os.path.join(pdir, 'rules', 'AGENTS.md')
+        if os.path.exists(rp) and AGY_RULE_MARK in io.open(rp, encoding='utf-8', errors='replace').read():
+            os.remove(rp)
+        for src, dst, _ in AGY_KIT_FILES:
+            full = os.path.join(pdir, dst)
+            if os.path.exists(full):
+                if io.open(full, 'rb').read() == io.open(os.path.join(KIT, 'foreman', src), 'rb').read():
+                    os.remove(full)
+                else:
+                    out(L['kept_own'].format(p=full))
+        for d in (
+            os.path.join(pdir, 'skills', 'foreman-council'),
+            os.path.join(pdir, 'skills', 'foreman-panel'),
+            os.path.join(pdir, 'skills', 'foreman-audit'),
+            os.path.join(pdir, 'skills'),
+            os.path.join(pdir, 'rules'),
+            pdir,
+            os.path.join(proj, '.agents', 'plugins'),
+        ):
+            if os.path.isdir(d) and not os.listdir(d):
+                os.rmdir(d)
+    out(L['un_done_both'] if harness == 'both' else L['un_done_agy'] if harness == 'antigravity' else L['un_done'])
+    if harness in ('claude', 'both') and egm.get('status') in EGM_OK:
         out(L['egm_kept'])
     fdir = os.path.join(proj, '.foreman')
     if purge and os.path.isdir(fdir):
@@ -627,7 +832,11 @@ def main(argv):
     out(SPLASH)
     if sys.version_info < (3, 8):
         out(L['py'].format(v=sys.version.split()[0])); return 1
-    pos = [a for i, a in enumerate(argv) if not a.startswith('--') and (i == 0 or argv[i - 1] not in ('--lang', '--modules', '--egm-source'))]
+    harness = (argv[argv.index('--harness') + 1] if '--harness' in argv and argv.index('--harness') + 1 < len(argv)
+               else os.environ.get('FOREMAN_HARNESS', '') or 'antigravity').strip().lower()
+    if harness not in ('antigravity', 'claude', 'both'):
+        out(L['bad_harness'].format(h=harness)); return 1
+    pos = [a for i, a in enumerate(argv) if not a.startswith('--') and (i == 0 or argv[i - 1] not in ('--lang', '--modules', '--egm-source', '--harness'))]
     proj = pos[0] if pos else ''
     if not proj:
         try:
@@ -641,13 +850,13 @@ def main(argv):
         lang = read_json(os.path.join(proj, '.foreman', 'config.json'), {}).get('lang') or lang
         L = TXT.get(lang, TXT['ru'])
     if '--uninstall' in argv:
-        return uninstall(proj, '--purge' in argv, '--yes' in argv)
+        return uninstall(proj, '--purge' in argv, '--yes' in argv, harness=harness)
     mods = None
     if '--modules' in argv and argv.index('--modules') + 1 < len(argv):
         mods = {m.strip() for m in argv[argv.index('--modules') + 1].split(',') if m.strip()}
     src = argv[argv.index('--egm-source') + 1] if '--egm-source' in argv and argv.index('--egm-source') + 1 < len(argv) else ''
     src = os.path.abspath(src) if src and os.path.isdir(src) else src     # (a local clone: the CLI runs elsewhere — give it the full path)
-    return install(proj, lang, '--yes' in argv, mods, src)
+    return install(proj, lang, '--yes' in argv, mods, src, harness=harness)
 
 
 L = TXT['ru']
